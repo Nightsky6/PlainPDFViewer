@@ -4,6 +4,7 @@
 #include "Toolbar.h"
 #include <fpdf_text.h>
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -394,8 +395,14 @@ static LRESULT CALLBACK FindEditProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
             HideFindBar(hMain);
             return 0;
         }
+        // Ctrl+A: 검색어 전체 선택 (한 줄 에디트는 기본으로 지원하지 않음)
+        if (wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000))
+        {
+            SendMessageW(hWnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
     }
-    if (msg == WM_CHAR && wParam == VK_RETURN)
+    if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == 1 /* Ctrl+A */))
         return 0;  // 비프음 방지
     return CallWindowProcW(g_origEditProc, hWnd, msg, wParam, lParam);
 }
@@ -493,8 +500,8 @@ void HideFindBar(HWND hWnd)
     }
     FindClose();
     g_findText[0] = 0;
-    if (g_hFindEdit)
-        SetWindowTextW(g_hFindEdit, L"");
+    // 검색어는 입력창에 그대로 둠 → 다시 Ctrl+F로 열면 지난 검색어가 선택된 채로 나와
+    // 바로 Enter로 다시 찾거나, 타이핑해서 바꿀 수 있음
     UpdateFindLabel();
     SetFocus(hWnd);
     InvalidateRect(hWnd, nullptr, TRUE);
@@ -745,6 +752,78 @@ void CreateFindPanel(HWND hParent)
     SendMessage(g_hFindCaseChk,  WM_UPDATEUISTATE, hideUIS, 0);
 }
 
+// 현재 검색 결과 표시: 둥근 주황 상자 (Chrome·Edge와 같은 색)
+// 밝은 바탕에서는 하이라이트처럼 "곱하기"로 칠해 흰 바탕은 선명한 주황, 검은 글자는 그대로 검게 남음.
+// 어두운·색 있는 바탕(표지 등)과 야간 모드에서는 반투명 주황으로 칠함.
+// 노랑 하이라이트·파랑 텍스트 선택과 한눈에 구분됨.
+static const COLORREF kFindMatchColor = RGB(255, 150, 50);
+
+// (x,y,w,h) 영역 중 둥근 사각형 rr 안쪽만 곱하기(또는 야간 모드에서는 반투명)로 칠함.
+// 모서리는 픽셀이 덮이는 비율로 부드럽게.
+static void FillRoundMultiply(HDC hdc, const RECT& rr, const RECT& clip, float radius, COLORREF color, bool translucent)
+{
+    const int x = clip.left, y = clip.top, w = clip.right - clip.left, h = clip.bottom - clip.top;
+    if (w <= 0 || h <= 0) return;
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bmp) return;
+    HDC mdc = CreateCompatibleDC(hdc);
+    HBITMAP old = static_cast<HBITMAP>(SelectObject(mdc, bmp));
+    BitBlt(mdc, 0, 0, w, h, hdc, x, y, SRCCOPY);
+    GdiFlush();
+
+    // 바탕이 어두우면(색 배경 위 흰 글자 등) 곱하기는 탁하게 변하므로 반투명으로 바꿈
+    if (!translucent)
+    {
+        double sum = 0;
+        const BYTE* q = static_cast<const BYTE*>(bits);
+        for (int k = 0; k < w * h; ++k, q += 4)
+            sum += 0.114 * q[0] + 0.587 * q[1] + 0.299 * q[2];
+        if (sum / (double)(w * h) < 170.0) translucent = true;
+    }
+
+    const float L = (float)rr.left, T = (float)rr.top, R = (float)rr.right, B = (float)rr.bottom;
+    const float rad = std::min(radius, std::min(R - L, B - T) * 0.5f);
+    const float cr = GetRValue(color), cg = GetGValue(color), cb = GetBValue(color);
+    BYTE* px = static_cast<BYTE*>(bits);
+    for (int j = 0; j < h; ++j)
+    {
+        const float py = y + j + 0.5f;
+        for (int i = 0; i < w; ++i, px += 4)
+        {
+            const float pxx = x + i + 0.5f;
+            // 둥근 사각형 안쪽까지의 거리로 덮임 정도(0~1) 계산
+            const float qx = std::max(std::max(L + rad - pxx, pxx - (R - rad)), 0.f);
+            const float qy = std::max(std::max(T + rad - py,  py  - (B - rad)), 0.f);
+            float cov;
+            if (pxx < L - 1 || pxx > R + 1 || py < T - 1 || py > B + 1) cov = 0.f;
+            else if (qx > 0.f && qy > 0.f)
+                cov = std::clamp(rad + 0.5f - std::sqrt(qx * qx + qy * qy), 0.f, 1.f);
+            else
+                cov = std::clamp(std::min(std::min(pxx - L, R - pxx), std::min(py - T, B - py)) + 0.5f, 0.f, 1.f);
+            if (cov <= 0.f) continue;
+            for (int c = 0; c < 3; ++c)
+            {
+                const float k = (c == 0 ? cb : c == 1 ? cg : cr);
+                const float d = px[c];
+                const float target = translucent ? d + (k - d) * 0.6f : d * k / 255.f;
+                px[c] = (BYTE)std::clamp(d + (target - d) * cov + 0.5f, 0.f, 255.f);
+            }
+        }
+    }
+    BitBlt(hdc, x, y, w, h, mdc, 0, 0, SRCCOPY);
+    SelectObject(mdc, old);
+    DeleteObject(bmp);
+    DeleteDC(mdc);
+}
+
 void DrawFindHighlight(HDC hdc, const RECT& clientRect)
 {
     if (!g_textPage || !g_pdfPage || g_findCharIndex < 0 || g_findCharCount <= 0) return;
@@ -756,52 +835,64 @@ void DrawFindHighlight(HDC hdc, const RECT& clientRect)
     int          pgLeft, pgTop;
     GetPageScreenPos(g_currentPage, vp, &pgLeft, &pgTop);
 
+    // 1) 글자(또는 조각)별 화면 사각형을 모음
+    std::vector<RECT> rs;
     const int nRects = FPDFText_CountRects(g_textPage, g_findCharIndex, g_findCharCount);
     for (int ri = 0; ri < nRects; ++ri)
     {
         double rLeft, rTop, rRight, rBottom;
         FPDFText_GetRect(g_textPage, ri, &rLeft, &rTop, &rRight, &rBottom);
-
         // 반올림해 변환 (버림하면 상자가 왼쪽·위로 최대 1px 치우침)
         int sx1, sy1, sx2, sy2;
         PdfRectToScreen(rLeft, rTop, rRight, rBottom, pageW, pageH,
             pgLeft, pgTop, g_zoom, GetEffectiveRotation(g_currentPage), &sx1, &sy1, &sx2, &sy2);
+        if (sx2 > sx1 && sy2 > sy1) rs.push_back({ sx1, sy1, sx2, sy2 });
+    }
 
-        // 글자 상자 둘레에 상하좌우 같은 여백. 테두리(2px)는 이 여백 안쪽에 그리므로
-        // 그 두께만큼 더해 글자와 테두리 사이가 항상 비도록 한다.
-        // (회전된 페이지에서도 줄 두께는 짧은 변이므로 그 기준으로 계산)
+    // 2) 같은 줄에서 붙어 있는 조각은 하나로 합침
+    //    (PDF에 따라 글자마다 따로 잡혀, 따로 칠하면 겹친 곳이 진한 줄로 보이므로)
+    bool merged = true;
+    while (merged)
+    {
+        merged = false;
+        for (size_t i = 0; i < rs.size() && !merged; ++i)
+            for (size_t j = i + 1; j < rs.size() && !merged; ++j)
+            {
+                RECT& a = rs[i]; const RECT& b = rs[j];
+                const int ovY  = std::min(a.bottom, b.bottom) - std::max(a.top, b.top);
+                const int ovX  = std::min(a.right, b.right) - std::max(a.left, b.left);
+                const int minH = std::min(a.bottom - a.top, b.bottom - b.top);
+                const int minW = std::min(a.right - a.left, b.right - b.left);
+                // 가로로 이어진 같은 줄 / 세로로 이어진 같은 열(회전 페이지)
+                const bool sameRow = ovY * 2 >= minH && ovX >= -std::max(2, minH / 2);
+                const bool sameCol = ovX * 2 >= minW && ovY >= -std::max(2, minW / 2);
+                if (sameRow || sameCol)
+                {
+                    a = { std::min(a.left, b.left), std::min(a.top, b.top),
+                          std::max(a.right, b.right), std::max(a.bottom, b.bottom) };
+                    rs.erase(rs.begin() + j);
+                    merged = true;
+                }
+            }
+    }
+
+    // 3) 합친 상자마다 둥근 주황으로 한 번씩 칠함
+    for (const RECT& r : rs)
+    {
+        int sx1 = r.left, sy1 = r.top, sx2 = r.right, sy2 = r.bottom;
+        // 글자 둘레에 줄 두께에 비례한 여백 (회전된 페이지에서도 짧은 변 기준)
         const int thin = std::min(sx2 - sx1, sy2 - sy1);
-        const int pad  = std::max(3, thin * 15 / 100) + 2;
+        const int pad  = std::max(2, thin * 15 / 100);
         sx1 -= pad; sx2 += pad;
         sy1 -= pad; sy2 += pad;
+        const float radius = std::clamp(thin * 0.22f, 3.f, 8.f);
 
-        int cx1 = std::max(sx1, (int)vp.left);
-        int cy1 = std::max(sy1, (int)vp.top);
-        int cx2 = std::min(sx2, (int)vp.right);
-        int cy2 = std::min(sy2, (int)vp.bottom);
-        if (cx2 <= cx1 || cy2 <= cy1) continue;
+        RECT box  = { sx1, sy1, sx2, sy2 };
+        RECT clip = { std::max(sx1, (int)vp.left), std::max(sy1, (int)vp.top),
+                      std::min(sx2, (int)vp.right), std::min(sy2, (int)vp.bottom) };
+        if (clip.right <= clip.left || clip.bottom <= clip.top) continue;
 
-        const int bw = cx2 - cx1, bh = cy2 - cy1;
-        HDC     memDC = CreateCompatibleDC(hdc);
-        HBITMAP hBmp  = CreateCompatibleBitmap(hdc, bw, bh);
-        HBITMAP oldBmp = static_cast<HBITMAP>(SelectObject(memDC, hBmp));
-        HBRUSH  hBr = CreateSolidBrush(RGB(80, 180, 255));
-        RECT    fr = { 0, 0, bw, bh };
-        FillRect(memDC, &fr, hBr);
-        DeleteObject(hBr);
-        BLENDFUNCTION bf = { AC_SRC_OVER, 0, 140, 0 };
-        AlphaBlend(hdc, cx1, cy1, bw, bh, memDC, 0, 0, bw, bh, bf);
-        SelectObject(memDC, oldBmp);
-        DeleteObject(hBmp);
-        DeleteDC(memDC);
-
-        // 2px 테두리를 채움 영역 안쪽에 정확히 맞춰 그림
-        // (펜으로 Rectangle을 그리면 선이 경계 중앙에 걸쳐 오른쪽·아래가 1px 어긋남)
-        HBRUSH borderBr = CreateSolidBrush(RGB(50, 150, 225));
-        RECT br = { sx1, sy1, sx2, sy2 };
-        FrameRect(hdc, &br, borderBr);
-        InflateRect(&br, -1, -1);
-        FrameRect(hdc, &br, borderBr);
-        DeleteObject(borderBr);
+        // 야간 모드(페이지 반전)는 곱하기가 어두운 바탕에 묻히므로 반투명으로
+        FillRoundMultiply(hdc, box, clip, radius, kFindMatchColor, g_darkMode);
     }
 }

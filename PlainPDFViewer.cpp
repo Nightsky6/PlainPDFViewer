@@ -1552,6 +1552,7 @@ static void QJPopupClose()
         }
         g_hQJPopup = nullptr;
         g_quickJumpVisible = false;
+        const std::wstring lastQjKeyword = g_qjActiveKeyword;
         g_qjActiveKeyword.clear();
 
         // 찾기 바가 열려 있지 않을 때만 검색 하이라이트·상태 초기화
@@ -1559,7 +1560,13 @@ static void QJPopupClose()
         {
             FindClose();
             g_findText[0] = L'\0';
-            if (g_hFindEdit) SetWindowTextW(g_hFindEdit, L"");
+            // 찾기 입력창은 바로가기 검색어가 들어가 있을 때만 비움 (직접 입력한 검색어는 유지)
+            if (g_hFindEdit && !lastQjKeyword.empty())
+            {
+                wchar_t cur[256] = {};
+                GetWindowTextW(g_hFindEdit, cur, _countof(cur));
+                if (lastQjKeyword == cur) SetWindowTextW(g_hFindEdit, L"");
+            }
         }
 
         if (hMain)
@@ -1573,6 +1580,16 @@ static void QJPopupClose()
     }
 }
 
+// 찾은 결과가 없으면 아래쪽에 알림
+static void QJNotifyIfNotFound(HWND hMainWnd, const std::wstring& keyword)
+{
+    if (g_findCharIndex >= 0) return;
+    std::wstring kw = keyword.size() > 40 ? keyword.substr(0, 38) + L"…" : keyword;
+    wchar_t buf[256];
+    swprintf_s(buf, LS(STR_QJ_NOT_FOUND), kw.c_str());
+    ShowToast(hMainWnd, buf, 2200);
+}
+
 // 검색어로 첫 번째 결과로 이동
 static void QJJumpTo(HWND hMainWnd, const std::wstring& keyword)
 {
@@ -1582,6 +1599,7 @@ static void QJJumpTo(HWND hMainWnd, const std::wstring& keyword)
     if (g_hFindEdit) SetWindowTextW(g_hFindEdit, keyword.c_str());
     FindClose();
     FindNext(hMainWnd, true);
+    QJNotifyIfNotFound(hMainWnd, keyword);
 }
 
 // FindClose 없이 다음 결과로 이동
@@ -1597,6 +1615,7 @@ static void QJJumpNext(HWND hMainWnd, const std::wstring& keyword)
     wcsncpy_s(g_findText, keyword.c_str(), _TRUNCATE);
     if (g_hFindEdit) SetWindowTextW(g_hFindEdit, keyword.c_str());
     FindNext(hMainWnd, true);
+    QJNotifyIfNotFound(hMainWnd, keyword);
 }
 
 static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -1770,7 +1789,8 @@ static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         {
             auto invalidateItem = [&](int idx) {
                 if (idx < 0) return;
-                RECT r = { 0, QJ_HDR_H + idx * QJ_ITEM_H, cr2.right, QJ_HDR_H + (idx + 1) * QJ_ITEM_H };
+                // 위 행 아래쪽의 구분선도 hover에 따라 숨기거나 보이므로 한 행 위부터 다시 그림
+                RECT r = { 0, QJ_HDR_H + (idx - 1) * QJ_ITEM_H, cr2.right, QJ_HDR_H + (idx + 1) * QJ_ITEM_H };
                 InvalidateRect(hWnd, &r, FALSE);
             };
             invalidateItem(prev);
@@ -1790,7 +1810,7 @@ static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         RECT cr2; GetClientRect(hWnd, &cr2);
         if (prev >= 0)
         {
-            RECT r = { 0, QJ_HDR_H + prev * QJ_ITEM_H, cr2.right, QJ_HDR_H + (prev + 1) * QJ_ITEM_H };
+            RECT r = { 0, QJ_HDR_H + (prev - 1) * QJ_ITEM_H, cr2.right, QJ_HDR_H + (prev + 1) * QJ_ITEM_H };
             InvalidateRect(hWnd, &r, FALSE);
         }
         if (wasClose)
@@ -1880,7 +1900,9 @@ static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         DeleteObject(bgBr);
         HPEN brdPen = CreatePen(PS_SOLID, 1, brdColor);
         HPEN oldPen = (HPEN)SelectObject(memDC, brdPen);
-        Rectangle(memDC, cr.left, cr.top, cr.right - 1, cr.bottom - 1);
+        HBRUSH oldBrB = (HBRUSH)SelectObject(memDC, GetStockObject(NULL_BRUSH));
+        Rectangle(memDC, cr.left, cr.top, cr.right, cr.bottom);   // 네 변 모두 창 끝에 맞춤
+        SelectObject(memDC, oldBrB);
         SelectObject(memDC, oldPen); DeleteObject(brdPen);
 
         // 드래그 바 (상단 20px) — 약간 다른 배경색
@@ -1943,20 +1965,33 @@ static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 
                 bool isActive = (!g_qjActiveKeyword.empty() && g_qjActiveKeyword == g_quickJumps[i].keyword);
 
-                // 활성 키워드 행 배경 강조
-                if (isActive)
+                // 활성·hover 배경: 양옆을 조금 띄운 둥근 사각형 (Windows 11 목록 스타일)
+                // → 창 테두리·구분선과 끝이 어긋나 보이지 않음
+                if (isActive || i == g_qjHover)
                 {
-                    HBRUSH actBr = CreateSolidBrush(g_darkMode ? RGB(35, 55, 90) : RGB(215, 230, 255));
-                    FillRect(memDC, &itemR, actBr);
-                    DeleteObject(actBr);
+                    const COLORREF fc = (i == g_qjHover)
+                        ? (g_darkMode ? RGB(50, 65, 100) : RGB(222, 233, 250))
+                        : (g_darkMode ? RGB(35, 55, 90)  : RGB(232, 240, 253));
+                    Gdiplus::Graphics gx(memDC);
+                    gx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                    gx.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+                    const float x0 = 6.f, y0 = (float)iy + 2.f;
+                    const float w  = (float)(cr.right - 12), h = (float)QJ_ITEM_H - 4.f, rad = 5.f;
+                    Gdiplus::GraphicsPath gp;
+                    gp.AddArc(x0, y0, rad * 2, rad * 2, 180, 90);
+                    gp.AddArc(x0 + w - rad * 2, y0, rad * 2, rad * 2, 270, 90);
+                    gp.AddArc(x0 + w - rad * 2, y0 + h - rad * 2, rad * 2, rad * 2, 0, 90);
+                    gp.AddArc(x0, y0 + h - rad * 2, rad * 2, rad * 2, 90, 90);
+                    gp.CloseFigure();
+                    Gdiplus::SolidBrush fb(Gdiplus::Color(255, GetRValue(fc), GetGValue(fc), GetBValue(fc)));
+                    gx.FillPath(&fb, &gp);
+                    if (isActive)   // 지금 찾고 있는 검색어: 왼쪽에 짧은 파란 막대
+                    {
+                        Gdiplus::SolidBrush ab(Gdiplus::Color(255, 0, 103, 192));
+                        gx.FillRectangle(&ab, x0 + 1.f, y0 + h / 2 - 7.f, 3.f, 14.f);
+                    }
                 }
-                // hover 배경 (활성 행 위에 살짝 덧씌움)
-                if (i == g_qjHover)
-                {
-                    HBRUSH hvrBr = CreateSolidBrush(g_darkMode ? RGB(50, 65, 100) : RGB(210, 225, 248));
-                    FillRect(memDC, &itemR, hvrBr);
-                    DeleteObject(hvrBr);
-                }
+                (void)itemR;
 
                 // 버튼 영역 계산 (오른쪽부터: ✕20 | ▶▶20 | ▶20)
                 const int BTN_W = 20;
@@ -2003,8 +2038,11 @@ static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                     DrawTextW(memDC, L"✕", -1, &delR, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
 
-                // 항목 구분선
-                if (i < (int)g_quickJumps.size() - 1)
+                // 항목 구분선 (둥근 배경이 있는 행과 맞닿는 선은 생략)
+                auto rowHasBg = [&](int k) {
+                    return k == g_qjHover || (!g_qjActiveKeyword.empty() && g_qjActiveKeyword == g_quickJumps[k].keyword);
+                };
+                if (i < (int)g_quickJumps.size() - 1 && !rowHasBg(i) && !rowHasBg(i + 1))
                 {
                     HPEN linePen = CreatePen(PS_SOLID, 1, g_darkMode ? RGB(50, 50, 68) : RGB(220, 220, 228));
                     oldPen = (HPEN)SelectObject(memDC, linePen);
@@ -2308,8 +2346,8 @@ static void SwitchToTab(HWND hWnd, int tabIndex)
     g_activeTab = tabIndex;
     RestoreTabState(g_tabs[g_activeTab]);
 
-    // 찾기 에디트 텍스트 동기화
-    if (g_hFindEdit)
+    // 찾기 에디트 텍스트 동기화 (그 탭에 검색 중인 단어가 없으면 지난 검색어를 그대로 둠)
+    if (g_hFindEdit && g_findText[0])
         SetWindowTextW(g_hFindEdit, g_findText);
     UpdateFindLabel();
 
@@ -2398,8 +2436,8 @@ static void CloseTab(HWND hWnd, int tabIndex)
         g_activeTab--;
     }
 
-    // 찾기 에디트 텍스트 동기화
-    if (g_hFindEdit)
+    // 찾기 에디트 텍스트 동기화 (그 탭에 검색 중인 단어가 없으면 지난 검색어를 그대로 둠)
+    if (g_hFindEdit && g_findText[0])
         SetWindowTextW(g_hFindEdit, g_findText);
     UpdateFindLabel();
 
