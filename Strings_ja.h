@@ -382,8 +382,6 @@
 #define STR_GP_TIP_MEMO_ADD_JA  L"メモを追加"
 #define STR_GP_TIP_MEMO_EDIT_JA L"メモを表示・編集"
 #define STR_QJ_TITLE_JA             L"⊹ クイックジャンプ"
-#define STR_QJ_CLOSE_TITLE_JA       L"クイックジャンプを閉じる"
-#define STR_QJ_CLOSE_MSG_JA         L"閉じると検索ハイライトが消えます。\n続けますか？"
 #define STR_QJ_DEL_TITLE_JA         L"項目を削除"
 #define STR_MENU_LANGUAGE_JA        L"Language"
 #define STR_QJ_DEL_MSG_FMT_JA       L"\"%s\" を削除しますか？"

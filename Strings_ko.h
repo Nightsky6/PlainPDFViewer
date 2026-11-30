@@ -382,8 +382,6 @@
 #define STR_GP_TIP_MEMO_ADD_KO  L"메모 추가"
 #define STR_GP_TIP_MEMO_EDIT_KO L"메모 보기·편집"
 #define STR_QJ_TITLE_KO             L"⊹ 바로가기"
-#define STR_QJ_CLOSE_TITLE_KO       L"바로가기 닫기"
-#define STR_QJ_CLOSE_MSG_KO         L"닫으면 현재 검색 하이라이트가 지워집니다.\n계속하시겠습니까?"
 #define STR_QJ_DEL_TITLE_KO         L"항목 삭제"
 #define STR_MENU_LANGUAGE_KO        L"Language"
 #define STR_QJ_DEL_MSG_FMT_KO       L"\"%s\" 항목을 삭제하시겠습니까?"

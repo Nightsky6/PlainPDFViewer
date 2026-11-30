@@ -382,8 +382,6 @@
 #define STR_GP_TIP_MEMO_ADD_ES  L"Añadir nota"
 #define STR_GP_TIP_MEMO_EDIT_ES L"Ver o editar la nota"
 #define STR_QJ_TITLE_ES             L"⊹ Accesos Rápidos"
-#define STR_QJ_CLOSE_TITLE_ES       L"Cerrar accesos rápidos"
-#define STR_QJ_CLOSE_MSG_ES         L"Al cerrar se borrará el resaltado de búsqueda actual.\n¿Continuar?"
 #define STR_QJ_DEL_TITLE_ES         L"Eliminar elemento"
 #define STR_MENU_LANGUAGE_ES        L"Language"
 #define STR_QJ_DEL_MSG_FMT_ES       L"¿Eliminar \"%s\"?"

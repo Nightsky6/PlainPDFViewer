@@ -382,8 +382,6 @@
 #define STR_GP_TIP_MEMO_ADD_FR  L"Ajouter une note"
 #define STR_GP_TIP_MEMO_EDIT_FR L"Afficher / modifier la note"
 #define STR_QJ_TITLE_FR             L"⊹ Accès Rapides"
-#define STR_QJ_CLOSE_TITLE_FR       L"Fermer les accès rapides"
-#define STR_QJ_CLOSE_MSG_FR         L"La fermeture effacera la mise en surbrillance actuelle.\nContinuer ?"
 #define STR_QJ_DEL_TITLE_FR         L"Supprimer l'élément"
 #define STR_MENU_LANGUAGE_FR        L"Language"
 #define STR_QJ_DEL_MSG_FMT_FR       L"Supprimer \"%s\" ?"

@@ -382,8 +382,6 @@
 #define STR_GP_TIP_MEMO_ADD_EN  L"Add memo"
 #define STR_GP_TIP_MEMO_EDIT_EN L"View / edit memo"
 #define STR_QJ_TITLE_EN             L"⊹ Quick Jump"
-#define STR_QJ_CLOSE_TITLE_EN       L"Close Quick Jump"
-#define STR_QJ_CLOSE_MSG_EN         L"Closing will clear the current search highlight.\nContinue?"
 #define STR_QJ_DEL_TITLE_EN         L"Delete Item"
 #define STR_MENU_LANGUAGE_EN        L"Language"
 #define STR_QJ_DEL_MSG_FMT_EN       L"Delete \"%s\"?"

@@ -382,8 +382,6 @@
 #define STR_GP_TIP_MEMO_ADD_RU  L"Добавить заметку"
 #define STR_GP_TIP_MEMO_EDIT_RU L"Просмотр и правка заметки"
 #define STR_QJ_TITLE_RU             L"⊹ Быстрый переход"
-#define STR_QJ_CLOSE_TITLE_RU       L"Закрыть быстрый переход"
-#define STR_QJ_CLOSE_MSG_RU         L"При закрытии будет снята подсветка поиска.\nПродолжить?"
 #define STR_QJ_DEL_TITLE_RU         L"Удалить элемент"
 #define STR_MENU_LANGUAGE_RU        L"Language"
 #define STR_QJ_DEL_MSG_FMT_RU       L"Удалить \"%s\"?"

@@ -382,8 +382,6 @@
 #define STR_GP_TIP_MEMO_ADD_ZH  L"添加备注"
 #define STR_GP_TIP_MEMO_EDIT_ZH L"查看/编辑备注"
 #define STR_QJ_TITLE_ZH             L"⊹ 快速跳转"
-#define STR_QJ_CLOSE_TITLE_ZH       L"关闭快速跳转"
-#define STR_QJ_CLOSE_MSG_ZH         L"关闭后将清除当前搜索高亮显示。\n是否继续？"
 #define STR_QJ_DEL_TITLE_ZH         L"删除项目"
 #define STR_MENU_LANGUAGE_ZH        L"Language"
 #define STR_QJ_DEL_MSG_FMT_ZH       L"删除 \"%s\"?"

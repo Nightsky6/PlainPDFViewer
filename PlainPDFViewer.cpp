@@ -1480,6 +1480,28 @@ static const int QJ_HDR_H   = 122; // 입력 영역 높이 (드래그바 20px + 
 static const int QJ_W       = 300;
 static const int QJ_PADDING = 8;
 
+// ── 입력칸 (Windows 11 TextBox 모양) ──
+// 테두리는 팝업이 직접 그리고, 테두리 없는 EDIT를 그 안쪽에 둠
+static const int QJ_LBL_W   = 44;   // 레이블 너비
+static const int QJ_FIELD_H = 26;   // 입력칸 높이
+static const int QJ_ROW1_Y  = 26;
+static const int QJ_ROW2_Y  = 56;
+static RECT QJFieldRect(int row)   // row 0 = 이름, 1 = 검색어
+{
+    const int y = row == 0 ? QJ_ROW1_Y : QJ_ROW2_Y;
+    return { QJ_PADDING + QJ_LBL_W + 4, y, QJ_W - QJ_PADDING, y + QJ_FIELD_H };
+}
+static RECT QJEditRectIn(const RECT& f) { return { f.left + 8, f.top + 5, f.right - 8, f.bottom - 5 }; }
+static COLORREF QJFieldBg()  { return g_darkMode ? RGB(0x2D, 0x2D, 0x3C) : RGB(0xFF, 0xFF, 0xFF); }
+static COLORREF QJPopupBg()  { return g_darkMode ? RGB(0x28, 0x28, 0x38) : RGB(0xFA, 0xFA, 0xFC); }
+static HBRUSH QJCachedBrush(COLORREF c)
+{
+    static COLORREF s_c[4] = {}; static HBRUSH s_b[4] = {};
+    for (int i = 0; i < 4; ++i) if (s_b[i] && s_c[i] == c) return s_b[i];
+    for (int i = 0; i < 4; ++i) if (!s_b[i]) { s_c[i] = c; s_b[i] = CreateSolidBrush(c); return s_b[i]; }
+    DeleteObject(s_b[3]); s_c[3] = c; s_b[3] = CreateSolidBrush(c); return s_b[3];
+}
+
 static const UINT_PTR QJ_ANIM_TIMER = 0x514A;
 static const ULONGLONG QJ_ANIM_MS   = 160;
 static bool      s_qjAnimating = false;
@@ -1519,8 +1541,57 @@ static void QJAnimStep(HWND hWnd)
     if (visW < 1) visW = 1;
     SetWindowRgn(hWnd, CreateRectRgn(0, 0, visW, wr.bottom - wr.top), TRUE);
 }
+// ── 항목 툴팁: 이름 위에 잠시 마우스를 올리면 실제 검색어를 보여 줌 ──
+static const UINT_PTR QJ_TIP_TIMER = 0x514B;
+static HWND s_qjTip     = nullptr;
+static int  s_qjTipIdx  = -1;   // 툴팁을 띄울(띄운) 항목
+static bool s_qjTipShown = false;
+
+static void QJTipHide(HWND hPopup)
+{
+    if (hPopup) KillTimer(hPopup, QJ_TIP_TIMER);
+    s_qjTipIdx = -1;
+    if (s_qjTip && s_qjTipShown) ShowWindow(s_qjTip, SW_HIDE);
+    s_qjTipShown = false;
+}
+
+static void QJTipShow(HWND hPopup)
+{
+    const int idx = s_qjTipIdx;
+    if (idx < 0 || idx >= (int)g_quickJumps.size()) return;
+    if (!s_qjTip)
+        s_qjTip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            L"PlainPDFTip", L"", WS_POPUP, 0, 0, 10, 10, GetParent(hPopup), nullptr, hInst, nullptr);
+    if (!s_qjTip) return;
+    std::wstring tip = std::wstring(LS(STR_SEARCH_LABEL)) + L": " + g_quickJumps[idx].keyword;
+    SetWindowTextW(s_qjTip, tip.c_str());
+
+    // 크기: 다른 툴팁과 같은 글꼴로 재서 여백을 더함
+    HDC hdc = GetDC(s_qjTip);
+    Gdiplus::RectF bound;
+    {
+        Gdiplus::Graphics gfx(hdc);
+        Gdiplus::FontFamily ff(L"Segoe UI");
+        Gdiplus::Font font(&ff, 9.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
+        Gdiplus::RectF layout(0, 0, 700, 100);
+        gfx.MeasureString(tip.c_str(), -1, &font, layout, &bound);
+    }
+    ReleaseDC(s_qjTip, hdc);
+    const int tipW = (int)bound.Width + 32, tipH = (int)bound.Height + 16;
+
+    // 위치: 해당 항목 바로 아래, 이름 시작 위치에 맞춤
+    POINT pt = { QJ_PADDING, QJ_HDR_H + (idx + 1) * QJ_ITEM_H + 2 };
+    ClientToScreen(hPopup, &pt);
+    SetWindowPos(s_qjTip, HWND_TOPMOST, pt.x, pt.y, tipW, tipH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    HRGN hRgn = CreateRoundRectRgn(0, 0, tipW + 1, tipH + 1, 12, 12);
+    SetWindowRgn(s_qjTip, hRgn, FALSE);
+    InvalidateRect(s_qjTip, nullptr, TRUE);
+    s_qjTipShown = true;
+}
+
 static void QJPopupClose()
 {
+    QJTipHide(g_hQJPopup);
     if (g_hQJPopup)
     {
         HWND hMain = GetParent(g_hQJPopup);
@@ -1590,6 +1661,15 @@ static void QJNotifyIfNotFound(HWND hMainWnd, const std::wstring& keyword)
     ShowToast(hMainWnd, buf, 2200);
 }
 
+// 바로가기 팝업의 입력칸에 커서가 있으면 메인 창으로 옮김
+// → 항목을 누른 뒤 Enter / Shift+Enter(F3 / Shift+F3)로 다음·이전 결과로 이동 가능
+static void QJFocusMain(HWND hMainWnd)
+{
+    HWND f = GetFocus();
+    if (f && g_hQJPopup && (f == g_hQJPopup || IsChild(g_hQJPopup, f)))
+        SetFocus(hMainWnd);
+}
+
 // 검색어로 첫 번째 결과로 이동
 static void QJJumpTo(HWND hMainWnd, const std::wstring& keyword)
 {
@@ -1600,6 +1680,7 @@ static void QJJumpTo(HWND hMainWnd, const std::wstring& keyword)
     FindClose();
     FindNext(hMainWnd, true);
     QJNotifyIfNotFound(hMainWnd, keyword);
+    QJFocusMain(hMainWnd);
 }
 
 // FindClose 없이 다음 결과로 이동
@@ -1616,6 +1697,7 @@ static void QJJumpNext(HWND hMainWnd, const std::wstring& keyword)
     if (g_hFindEdit) SetWindowTextW(g_hFindEdit, keyword.c_str());
     FindNext(hMainWnd, true);
     QJNotifyIfNotFound(hMainWnd, keyword);
+    QJFocusMain(hMainWnd);
 }
 
 static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -1626,24 +1708,24 @@ static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
     {
     case WM_CREATE:
     {
-        const int lblW  = 44;  // 레이블 너비
-        const int editH = 22;
-        const int addH  = 24;
+        const int lblW  = QJ_LBL_W;  // 레이블 너비
+        const int addH  = 26;   // Windows 11 기본 버튼 높이에 가깝게
+        const RECT f0 = QJEditRectIn(QJFieldRect(0)), f1 = QJEditRectIn(QJFieldRect(1));
         // ── 1줄: 이름 ──
         CreateWindowExW(0, L"STATIC", LS(STR_NAME_LABEL),
-            WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE,
-            QJ_PADDING, 28, lblW, editH, hWnd, nullptr, hInst, nullptr);
-        g_hQJLabelEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_CENTER,
-            QJ_PADDING + lblW + 4, 28, QJ_W - QJ_PADDING * 2 - lblW - 4, editH,
+            WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
+            QJ_PADDING, QJ_ROW1_Y, lblW, QJ_FIELD_H, hWnd, nullptr, hInst, nullptr);
+        g_hQJLabelEdit = CreateWindowExW(0, L"EDIT", L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_LEFT,
+            f0.left, f0.top, f0.right - f0.left, f0.bottom - f0.top,
             hWnd, nullptr, hInst, nullptr);
         // ── 2줄: 검색어 ──
         CreateWindowExW(0, L"STATIC", LS(STR_SEARCH_LABEL),
-            WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE,
-            QJ_PADDING, 58, lblW, editH, hWnd, nullptr, hInst, nullptr);
-        g_hQJEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_CENTER,
-            QJ_PADDING + lblW + 4, 58, QJ_W - QJ_PADDING * 2 - lblW - 4, editH,
+            WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
+            QJ_PADDING, QJ_ROW2_Y, lblW, QJ_FIELD_H, hWnd, nullptr, hInst, nullptr);
+        g_hQJEdit = CreateWindowExW(0, L"EDIT", L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_LEFT,
+            f1.left, f1.top, f1.right - f1.left, f1.bottom - f1.top,
             hWnd, nullptr, hInst, nullptr);
         // ── 3줄: 추가 버튼 (가로 전체) ──
         g_hQJAddBtn = CreateWindowExW(0, L"BUTTON", LS(STR_QJ_ADD_BTN),
@@ -1667,7 +1749,35 @@ static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         }
         return 0;
     }
+    case WM_CTLCOLOREDIT:
+    {
+        HDC dc = (HDC)wParam;
+        SetTextColor(dc, g_darkMode ? RGB(0xE8, 0xE8, 0xF0) : RGB(0x1A, 0x1A, 0x1A));
+        SetBkColor(dc, QJFieldBg());
+        return (LRESULT)QJCachedBrush(QJFieldBg());
+    }
+    case WM_CTLCOLORSTATIC:
+    {
+        HDC dc = (HDC)wParam;
+        SetTextColor(dc, g_darkMode ? RGB(0xC8, 0xC8, 0xD4) : RGB(0x5A, 0x5E, 0x6E));
+        SetBkColor(dc, QJPopupBg());
+        return (LRESULT)QJCachedBrush(QJPopupBg());
+    }
     case WM_COMMAND:
+        if ((HIWORD(wParam) == EN_SETFOCUS || HIWORD(wParam) == EN_KILLFOCUS)
+            && ((HWND)lParam == g_hQJEdit || (HWND)lParam == g_hQJLabelEdit))
+        {
+            // 포커스 표시(아래쪽 파란 줄)를 다시 그림
+            RECT r = QJFieldRect((HWND)lParam == g_hQJEdit ? 1 : 0);
+            InflateRect(&r, 1, 1);
+            InvalidateRect(hWnd, &r, FALSE);
+            break;
+        }
+        if (HIWORD(wParam) == EN_CHANGE && (HWND)lParam == g_hQJEdit && g_hQJAddBtn)
+        {
+            InvalidateRect(g_hQJAddBtn, nullptr, FALSE);   // 검색어 유무에 따라 활성/비활성 모양
+            break;
+        }
         if (LOWORD(wParam) == 1)
         {
             WCHAR labelBuf[128] = {}, kwBuf[128] = {};
@@ -1698,27 +1808,82 @@ static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         RECT rc = dis->rcItem;
         bool pressed = (dis->itemState & ODS_SELECTED) != 0;
         bool hov     = g_qjAddHover;
-        COLORREF bgCol  = pressed ? (g_darkMode ? RGB(40,80,150)  : RGB(160,195,240))
-                        : hov     ? (g_darkMode ? RGB(55,95,160)  : RGB(190,215,250))
-                                  : (g_darkMode ? RGB(50,60,85)   : RGB(225,232,245));
-        COLORREF brdCol = pressed ? (g_darkMode ? RGB(80,130,200) : RGB(100,150,210))
-                        : hov     ? (g_darkMode ? RGB(90,140,210) : RGB(120,165,225))
-                                  : (g_darkMode ? RGB(70,85,120)  : RGB(180,195,220));
-        COLORREF txtCol = g_darkMode ? RGB(210,220,240) : RGB(30,50,100);
-        HBRUSH hBr = CreateSolidBrush(bgCol);
-        HPEN   hPn = CreatePen(PS_SOLID, 1, brdCol);
-        HPEN   oPn = (HPEN)SelectObject(dc, hPn);
-        HBRUSH oBr = (HBRUSH)SelectObject(dc, hBr);
-        RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, 6, 6);
-        SelectObject(dc, oPn); SelectObject(dc, oBr);
-        DeleteObject(hPn); DeleteObject(hBr);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, txtCol);
-        HFONT hF = CreateFontW(13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-        HFONT oF = (HFONT)SelectObject(dc, hF);
-        DrawTextW(dc, LS(STR_QJ_ADD_BTN), -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        SelectObject(dc, oF); DeleteObject(hF);
+        // 검색어가 비어 있으면 추가할 수 없으므로 비활성 모양 (Windows 11 방식)
+        const bool enabled = g_hQJEdit && GetWindowTextLengthW(g_hQJEdit) > 0;
+        if (!enabled) { pressed = false; hov = false; }
+
+        // Windows 11 강조(Accent) 버튼: 강조색 채움 + 흰 글자, 모서리 4px,
+        // 아래쪽이 살짝 진한 테두리(입체감). hover는 조금 옅게, 누르면 더 옅고 글자도 흐리게
+        const int w = rc.right - rc.left, h = rc.bottom - rc.top;
+        HDC mdc = CreateCompatibleDC(dc);
+        HBITMAP mbmp = CreateCompatibleBitmap(dc, w, h);
+        HBITMAP obmp = (HBITMAP)SelectObject(mdc, mbmp);
+        {
+            const COLORREF popupBg = g_darkMode ? RGB(0x28, 0x28, 0x38) : RGB(0xFA, 0xFA, 0xFC);
+            HBRUSH pb = CreateSolidBrush(popupBg);
+            RECT all = { 0, 0, w, h };
+            FillRect(mdc, &all, pb);
+            DeleteObject(pb);
+
+            using namespace Gdiplus;
+            Graphics g(mdc);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(PixelOffsetModeHalf);
+            g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+
+            Color fill, border, borderBottom, text;
+            if (!enabled)
+            {
+                fill         = g_darkMode ? Color(255, 0x43, 0x43, 0x50) : Color(255, 0xC5, 0xC5, 0xC8);
+                border       = fill;
+                borderBottom = fill;
+                text         = g_darkMode ? Color(255, 0x9A, 0x9A, 0xA6) : Color(255, 0xFF, 0xFF, 0xFF);
+            }
+            else if (g_darkMode)
+            {
+                // 야간: 밝은 하늘색 강조 + 검은 글자
+                fill = pressed ? Color(255, 0x42, 0xA1, 0xD2) : hov ? Color(255, 0x5A, 0xB9, 0xEA) : Color(255, 0x60, 0xCD, 0xFF);
+                border       = Color(255, 0x7A, 0xD6, 0xFF);
+                borderBottom = Color(255, 0x3A, 0x9F, 0xD0);
+                text         = pressed ? Color(255, 0x1A, 0x3A, 0x4A) : Color(255, 0x00, 0x00, 0x00);
+            }
+            else
+            {
+                fill = pressed ? Color(255, 0x33, 0x80, 0xC6) : hov ? Color(255, 0x19, 0x6E, 0xBF) : Color(255, 0x00, 0x5F, 0xB8);
+                border       = pressed ? fill : Color(255, 0x1A, 0x6F, 0xC0);
+                borderBottom = pressed ? fill : Color(255, 0x00, 0x3E, 0x92);
+                text         = pressed ? Color(255, 0xD6, 0xE6, 0xF5) : Color(255, 0xFF, 0xFF, 0xFF);
+            }
+
+            auto roundRect = [](GraphicsPath& gp, float x, float y, float rw, float rh, float r) {
+                gp.AddArc(x, y, r * 2, r * 2, 180, 90);
+                gp.AddArc(x + rw - r * 2, y, r * 2, r * 2, 270, 90);
+                gp.AddArc(x + rw - r * 2, y + rh - r * 2, r * 2, r * 2, 0, 90);
+                gp.AddArc(x, y + rh - r * 2, r * 2, r * 2, 90, 90);
+                gp.CloseFigure();
+            };
+            // 바깥(테두리): 아래쪽 진한 색 → 위로 1px 올린 몸통을 덮어 아래 1px만 진하게 보이게
+            {
+                GraphicsPath outer; roundRect(outer, 0.f, 0.f, (float)w, (float)h, 4.f);
+                SolidBrush bb(borderBottom); g.FillPath(&bb, &outer);
+                GraphicsPath upper; roundRect(upper, 0.f, 0.f, (float)w, (float)h - 1.f, 4.f);
+                SolidBrush ub(border); g.FillPath(&ub, &upper);
+                GraphicsPath body; roundRect(body, 1.f, 1.f, (float)w - 2.f, (float)h - 2.5f, 3.f);
+                SolidBrush fb(fill); g.FillPath(&fb, &body);
+            }
+            FontFamily ff(L"Segoe UI");
+            Font font(&ff, 13.f, FontStyleRegular, UnitPixel);
+            SolidBrush tb(text);
+            StringFormat sf;
+            sf.SetAlignment(StringAlignmentCenter);
+            sf.SetLineAlignment(StringAlignmentCenter);
+            RectF tr(0.f, 0.f, (float)w, (float)h - 1.f);
+            g.DrawString(LS(STR_QJ_ADD_BTN), -1, &font, tr, &sf, &tb);
+        }
+        BitBlt(dc, rc.left, rc.top, w, h, mdc, 0, 0, SRCCOPY);
+        SelectObject(mdc, obmp);
+        DeleteObject(mbmp);
+        DeleteDC(mdc);
         return TRUE;
     }
     case WM_ERASEBKGND:
@@ -1727,20 +1892,26 @@ static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
     {
         int mx = GET_X_LPARAM(lParam);
         int my = GET_Y_LPARAM(lParam);
+        // 입력칸 여백(테두리 안쪽)을 눌러도 입력 시작
+        for (int row = 0; row < 2; ++row)
+        {
+            RECT fr = QJFieldRect(row);
+            POINT p = { mx, my };
+            if (PtInRect(&fr, p))
+            {
+                HWND ed = row == 0 ? g_hQJLabelEdit : g_hQJEdit;
+                SetFocus(ed);
+                const int len = GetWindowTextLengthW(ed);
+                SendMessageW(ed, EM_SETSEL, len, len);
+                return 0;
+            }
+        }
         if (my < 20)
         {
             RECT cr2; GetClientRect(hWnd, &cr2);
             if (mx >= cr2.right - 22 && mx < cr2.right - 2)
             {
-                if (!g_findBarVisible && g_findText[0] != L'\0')
-                {
-                    HWND hMain2 = GetParent(hWnd);
-                    bool ok = CleanPopup::Show(hMain2,
-                        LS(STR_QJ_CLOSE_TITLE),
-                        LS(STR_QJ_CLOSE_MSG),
-                        true);
-                    if (!ok) return 0;
-                }
+                // 확인 없이 바로 닫음 (검색 표시만 지워지고 다시 누르면 되돌릴 수 있으므로)
                 QJPopupClose();
                 return 0;
             }
@@ -1796,12 +1967,26 @@ static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
             invalidateItem(prev);
             invalidateItem(g_qjHover);
         }
+        // 이름 부분(버튼 제외) 위에 머물면 잠시 뒤 검색어 툴팁
+        {
+            const int want = (g_qjHover >= 0 && g_qjBtnHover == 0) ? g_qjHover : -1;
+            if (want != s_qjTipIdx)
+            {
+                QJTipHide(hWnd);
+                if (want >= 0)
+                {
+                    s_qjTipIdx = want;
+                    SetTimer(hWnd, QJ_TIP_TIMER, 450, nullptr);
+                }
+            }
+        }
         TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hWnd, 0 };
         TrackMouseEvent(&tme);
         break;
     }
     case WM_MOUSELEAVE:
     {
+        QJTipHide(hWnd);
         int prev = g_qjHover;
         g_qjHover    = -1;
         g_qjBtnHover = 0;
@@ -1822,6 +2007,7 @@ static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
     }
     case WM_LBUTTONUP:
     {
+        QJTipHide(hWnd);
         int mx = GET_X_LPARAM(lParam);
         int my = GET_Y_LPARAM(lParam);
         RECT cr2; GetClientRect(hWnd, &cr2);
@@ -1936,6 +2122,42 @@ static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                 DrawTextW(memDC, L"✕", -1, &closeR, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
             SelectObject(memDC, oTF); DeleteObject(hTitleFont);
+        }
+
+        // 입력칸 (Windows 11 TextBox): 둥근 흰 바탕 + 옅은 테두리, 아래쪽은 조금 진한 선.
+        // 입력 중이면 아래쪽에 2px 강조색 줄
+        for (int row = 0; row < 2; ++row)
+        {
+            const RECT fr = QJFieldRect(row);
+            HWND ed = row == 0 ? g_hQJLabelEdit : g_hQJEdit;
+            const bool focused = ed && GetFocus() == ed;
+            Gdiplus::Graphics gx(memDC);
+            gx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            gx.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            const float x = (float)fr.left, y = (float)fr.top;
+            const float w = (float)(fr.right - fr.left), h = (float)(fr.bottom - fr.top), r = 4.f;
+            auto rr = [](Gdiplus::GraphicsPath& gp, float ax, float ay, float aw, float ah, float ar) {
+                gp.AddArc(ax, ay, ar * 2, ar * 2, 180, 90);
+                gp.AddArc(ax + aw - ar * 2, ay, ar * 2, ar * 2, 270, 90);
+                gp.AddArc(ax + aw - ar * 2, ay + ah - ar * 2, ar * 2, ar * 2, 0, 90);
+                gp.AddArc(ax, ay + ah - ar * 2, ar * 2, ar * 2, 90, 90);
+                gp.CloseFigure();
+            };
+            const COLORREF bc  = g_darkMode ? RGB(0x40, 0x40, 0x54) : RGB(0xE3, 0xE3, 0xE6);   // 테두리
+            const COLORREF bbc = focused ? (g_darkMode ? RGB(0x60, 0xCD, 0xFF) : RGB(0x00, 0x5F, 0xB8))
+                                         : (g_darkMode ? RGB(0x8A, 0x8A, 0x9A) : RGB(0x8A, 0x8A, 0x8E));  // 아래쪽
+            const COLORREF fc  = QJFieldBg();
+            // 바깥은 아래쪽 색 → 위를 테두리 색으로 덮어 아래 1px(포커스면 2px)만 남김 → 안쪽 채움
+            const float bottomPx = focused ? 2.f : 1.f;
+            Gdiplus::GraphicsPath outer; rr(outer, x, y, w, h, r);
+            Gdiplus::SolidBrush b1(Gdiplus::Color(255, GetRValue(bbc), GetGValue(bbc), GetBValue(bbc)));
+            gx.FillPath(&b1, &outer);
+            Gdiplus::GraphicsPath upper; rr(upper, x, y, w, h - bottomPx, r);
+            Gdiplus::SolidBrush b2(Gdiplus::Color(255, GetRValue(bc), GetGValue(bc), GetBValue(bc)));
+            gx.FillPath(&b2, &upper);
+            Gdiplus::GraphicsPath body; rr(body, x + 1.f, y + 1.f, w - 2.f, h - 1.f - bottomPx, r - 1.f);
+            Gdiplus::SolidBrush b3(Gdiplus::Color(255, GetRValue(fc), GetGValue(fc), GetBValue(fc)));
+            gx.FillPath(&b3, &body);
         }
 
         // 구분선 (헤더 아래)
@@ -2073,10 +2295,17 @@ static LRESULT CALLBACK QJPopupProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
     }
     case WM_TIMER:
         if (wParam == QJ_ANIM_TIMER) { QJAnimStep(hWnd); return 0; }
+        if (wParam == QJ_TIP_TIMER)
+        {
+            KillTimer(hWnd, QJ_TIP_TIMER);
+            if (s_qjTipIdx >= 0 && s_qjTipIdx == g_qjHover && !s_qjAnimating) QJTipShow(hWnd);
+            return 0;
+        }
         break;
     case WM_MOVE:
     {
         if (s_qjAnimating) break;
+        QJTipHide(hWnd);   // 팝업을 끌어 옮기면 툴팁은 숨김
         RECT wr; GetWindowRect(hWnd, &wr);
         g_qjPopupPos = { wr.left, wr.top };
         break;
@@ -2157,7 +2386,7 @@ static void ShowQuickJumpPopup(HWND hMainWnd)
     g_hQJPopup = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         L"QJPopupClass", L"",
-        WS_POPUP,
+        WS_POPUP | WS_CLIPCHILDREN,
         s_qjFromX, pt.y, QJ_W, popupH,
         hMainWnd, nullptr, hInst, nullptr);
 

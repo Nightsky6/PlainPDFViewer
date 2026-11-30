@@ -382,8 +382,6 @@
 #define STR_GP_TIP_MEMO_ADD_DE  L"Notiz hinzufügen"
 #define STR_GP_TIP_MEMO_EDIT_DE L"Notiz anzeigen / bearbeiten"
 #define STR_QJ_TITLE_DE             L"⊹ Schnellzugriff"
-#define STR_QJ_CLOSE_TITLE_DE       L"Schnellzugriff schließen"
-#define STR_QJ_CLOSE_MSG_DE         L"Beim Schließen wird die aktuelle Suchmarkierung gelöscht.\nFortfahren?"
 #define STR_QJ_DEL_TITLE_DE         L"Element löschen"
 #define STR_MENU_LANGUAGE_DE        L"Language"
 #define STR_QJ_DEL_MSG_FMT_DE       L"\"%s\" löschen?"
