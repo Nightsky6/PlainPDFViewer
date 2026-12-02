@@ -51,11 +51,11 @@ enum {
 // ── 팔레트 ─────────────────────────────────────────────────────
 struct WCPalette { const wchar_t* name; std::vector<DWORD> colors; };
 static const WCPalette g_wcPalettes[] = {
-    { L"Multi",  { 0xE63E6D,0x1E9E78,0x3B6FE0,0xF08A24,0x7C5CE0,0x14A5B8,0xD6409F,0x5DA832 } },
-    { L"Blue",   { 0x0B2E6B,0x1A4FA0,0x2F73D0,0x4A93E6,0x2A9BC4,0x5B7FD6 } },
-    { L"Warm",   { 0xB3261E,0xD9481F,0xF06A1E,0xE89A12,0xC2570C,0x8F3A12 } },
-    { L"Green",  { 0x0B4A2A,0x147A45,0x1E9E5E,0x2DB87A,0x0F8F8A,0x5DA832 } },
-    { L"Purple", { 0x3A2A8C,0x5A3FC0,0x7A56E0,0x9B6BE8,0xB04FC8,0x6C7BE0 } },
+    { L"Multi",  { 0xD9344F,0x1A8F6E,0x2F64D6,0xE07B12,0x7348D4,0x0E8FA6,0xC23A8E,0x4C9A2A } },
+    { L"Blue",   { 0x0B3A82,0x1557C0,0x2B74E0,0x1B8FC4,0x4A5FD0,0x5C8FE8 } },
+    { L"Warm",   { 0xB8231B,0xDB4A1A,0xEE7410,0xD99A0B,0xC2410C,0x9A2E1A } },
+    { L"Green",  { 0x0C5A33,0x127F48,0x1C9C5C,0x0E8A84,0x4C9A2A,0x2BAE7A } },
+    { L"Purple", { 0x3B2A96,0x5B3FCC,0x7B52E6,0xA046C8,0x5568DE,0x8F63EE } },
 };
 
 // ── 불용어 ─────────────────────────────────────────────────────
@@ -69,7 +69,8 @@ static const std::set<std::wstring> g_wcStopwords = {
     L"\uc5b4",L"\uc5b4\uc11c",L"\uc5d0\uac8c",L"\uc758\ud574",L"\ubd80\ud130",
     L"\uae4c\uc9c0",L"\ub77c\uace0",L"\ub77c\ub294",L"\ud558\uace0",
     L"\uc774\uace0",L"\uc778",L"\ub41c",L"\ud560",L"\uc544",L"\uc57c",
-    L"\uc5ec",L"\uc774\uc5ec",
+    L"\uc5ec",L"\uc774\uc5ec",  // 아래 줄: 자주 쓰는 부사·의존 명사
+    L"\uac70\uc758",L"\ud06c\uac8c",L"\ud558\uba74",L"\uac00\uc7a5",L"\ub9e4\uc6b0",L"\ub2e4\uc2dc",L"\ud1b5\ud574",L"\uc704\ud574",L"\ub300\ud55c",L"\ub300\ud574",L"\uacbd\uc6b0",L"\ub54c\ubb38",L"\uadf8\ub9ac\uace0",L"\ud558\uc9c0\ub9cc",L"\uadf8\ub7ec\ub098",L"\ub610\ud55c",L"\ub530\ub77c",L"\ubaa8\ub4e0",L"\uac01\uac01",L"\uc774\ub7f0",L"\uadf8\ub7f0",L"\uc5b4\ub5a4",L"\ub9ce\uc774",L"\ub9ce\uc740",L"\ud568\uaed8",L"\ubc14\ub85c",L"\uc774\ubbf8",L"\uc544\uc9c1",L"\uc57d\uac04",L"\uc870\uae08",L"\uc815\ub3c4",L"\uc6b0\ub9ac",L"\uc5ec\ub7ec",L"\ub4f1\uc758",
     L"the",L"a",L"an",L"is",L"are",L"was",L"were",L"be",L"been",
     L"and",L"or",L"but",L"in",L"on",L"at",L"to",L"of",L"for",
     L"with",L"this",L"that",L"it",L"he",L"she",L"we",L"they",
@@ -83,13 +84,17 @@ static const std::set<std::wstring> g_wcStopwords = {
     L"\u3042\u308b",L"\u3044\u308b",L"\u3059\u308b",L"\u306a\u308b",
 };
 
+static const int WC_SS   = 2;   // 클라우드 비트맵 배율 (화면 확대·저장 시 선명)
+static const int WC_CELL = 2;   // 충돌 검사 격자 한 칸 (논리 px)
+
 struct WCWordItem {
     std::wstring   text;
     int            freq;
     int            fontSize;
     DWORD          color;
-    Gdiplus::RectF rect;      // AABB (배치 충돌용)
+    Gdiplus::RectF rect;      // 그리는 위치 (MeasureString 상자)
     bool           vertical;  // 90도 회전 여부
+    float          bw=0,bh=0; // 가로 상태의 글자 상자 크기
 };
 struct WCState {
     HWND hDlg=nullptr,hCanvas=nullptr,hChkStop=nullptr,hChkAll=nullptr;
@@ -112,35 +117,32 @@ static RECT WC_SaveBtnRect() { int y=g_wcH-WC_PAD-WC_BTN_H; int x=g_wcW-WC_PAD-W
 
 static void WC_DrawButton(Gdiplus::Graphics& gfx,RECT r,const wchar_t* text,bool hover,bool primary)
 {
-    float x=(float)r.left,y=(float)r.top,w=(float)(r.right-r.left),h=(float)(r.bottom-r.top),rad=6.f;
-    auto* path=new Gdiplus::GraphicsPath();
-    path->AddArc(x,y,rad*2,rad*2,180.f,90.f);
-    path->AddArc(x+w-rad*2,y,rad*2,rad*2,270.f,90.f);
-    path->AddArc(x+w-rad*2,y+h-rad*2,rad*2,rad*2,0.f,90.f);
-    path->AddArc(x,y+h-rad*2,rad*2,rad*2,90.f,90.f);
-    path->CloseFigure();
-    if(primary){
-        Gdiplus::Color top=hover?Gdiplus::Color(255,40,160,255):Gdiplus::Color(255,0,140,240);
-        Gdiplus::Color bot=hover?Gdiplus::Color(255,0,110,200):Gdiplus::Color(255,0,80,180);
-        Gdiplus::LinearGradientBrush br(Gdiplus::PointF(x,y),Gdiplus::PointF(x,y+h),top,bot);
-        gfx.FillPath(&br,path);
-    } else {
-        Gdiplus::Color top=hover?Gdiplus::Color(255,252,252,252):Gdiplus::Color(255,255,255,255);
-        Gdiplus::Color bot=hover?Gdiplus::Color(255,230,230,230):Gdiplus::Color(255,242,242,242);
-        Gdiplus::LinearGradientBrush br(Gdiplus::PointF(x,y),Gdiplus::PointF(x,y+h),top,bot);
-        gfx.FillPath(&br,path);
-        Gdiplus::Pen bp(Gdiplus::Color(255,200,200,200),1.f);
-        gfx.DrawPath(&bp,path);
-    }
-    delete path;
+    // Windows 11 버튼: 강조(파랑) / 기본(흰 바탕 + 옅은 테두리, 아래쪽만 조금 진하게)
+    const float x=(float)r.left,y=(float)r.top,w=(float)(r.right-r.left),h=(float)(r.bottom-r.top),rad=4.f;
+    auto rr=[&](Gdiplus::GraphicsPath& p,float ax,float ay,float aw,float ah,float ar){
+        p.AddArc(ax,ay,ar*2,ar*2,180.f,90.f); p.AddArc(ax+aw-ar*2,ay,ar*2,ar*2,270.f,90.f);
+        p.AddArc(ax+aw-ar*2,ay+ah-ar*2,ar*2,ar*2,0.f,90.f); p.AddArc(ax,ay+ah-ar*2,ar*2,ar*2,90.f,90.f);
+        p.CloseFigure(); };
+    Gdiplus::Color edge,edgeBot,fill;
+    if(primary){ fill=hover?Gdiplus::Color(255,0x19,0x6E,0xBF):Gdiplus::Color(255,0x00,0x5F,0xB8);
+                 edge=Gdiplus::Color(255,0x1A,0x6F,0xC0); edgeBot=Gdiplus::Color(255,0x00,0x3E,0x92); }
+    else       { fill=hover?Gdiplus::Color(255,0xF6,0xF6,0xF6):Gdiplus::Color(255,0xFF,0xFF,0xFF);
+                 edge=Gdiplus::Color(255,0xE5,0xE5,0xE5); edgeBot=Gdiplus::Color(255,0xCC,0xCC,0xCC); }
+    Gdiplus::GraphicsPath o; rr(o,x,y,w,h,rad);
+    Gdiplus::SolidBrush b1(edgeBot); gfx.FillPath(&b1,&o);
+    Gdiplus::GraphicsPath u; rr(u,x,y,w,h-1.f,rad);
+    Gdiplus::SolidBrush b2(edge); gfx.FillPath(&b2,&u);
+    Gdiplus::GraphicsPath in; rr(in,x+1.f,y+1.f,w-2.f,h-2.f,rad-1.f);
+    Gdiplus::SolidBrush b3(fill); gfx.FillPath(&b3,&in);
     Gdiplus::FontFamily ff(L"Segoe UI");
     Gdiplus::Font font(&ff,9.f,Gdiplus::FontStyleBold,Gdiplus::UnitPoint);
-    Gdiplus::SolidBrush tb(primary?Gdiplus::Color(255,255,255,255):Gdiplus::Color(255,45,45,45));
+    Gdiplus::SolidBrush tb(primary?Gdiplus::Color(255,255,255,255):Gdiplus::Color(255,0x1A,0x1A,0x1A));
     Gdiplus::StringFormat sf; sf.SetAlignment(Gdiplus::StringAlignmentCenter); sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
     gfx.DrawString(text,-1,&font,Gdiplus::RectF(x,y,w,h),&sf,&tb);
 }
 
-static RECT WC_CloseBtnRect() { return { g_wcW-WC_PAD-20, 14, g_wcW-WC_PAD, 14+20 }; }
+static void WC_RoundPath(Gdiplus::GraphicsPath& p,float x,float y,float w,float h,float r);
+static RECT WC_CloseBtnRect() { return { g_wcW-WC_PAD-30, 10, g_wcW-WC_PAD+2, 10+30 }; }
 
 static void WC_DrawDialog(HWND hWnd)
 {
@@ -162,8 +164,6 @@ static void WC_DrawDialog(HWND hWnd)
     { Gdiplus::Font font(&ff,11,Gdiplus::FontStyleBold,Gdiplus::UnitPoint);
       Gdiplus::SolidBrush br(Gdiplus::Color(255,20,20,20));
       gfx.DrawString(LS(STR_WC_TITLE),-1,&font,Gdiplus::RectF((float)WC_PAD,14.f,W-(float)WC_PAD*2,28.f),nullptr,&br); }
-    { Gdiplus::Pen sep(Gdiplus::Color(255,218,218,218),1.f);
-      gfx.DrawLine(&sep,(float)WC_PAD,(float)(WC_TOP_H-4),W-(float)WC_PAD,(float)(WC_TOP_H-4)); }
     { int lineY=g_wcH-WC_PAD-WC_BTN_H-10;
       Gdiplus::Pen sep(Gdiplus::Color(255,230,230,230),1.f);
       gfx.DrawLine(&sep,(float)WC_PAD,(float)lineY,W-(float)WC_PAD,(float)lineY); }
@@ -171,111 +171,242 @@ static void WC_DrawDialog(HWND hWnd)
            WC_DrawButton(gfx,WC_SaveBtnRect(),LS(STR_WC_SAVE),    s->hoverSave,   false); }
     // 닫기 버튼 (X)
     { RECT cr2=WC_CloseBtnRect();
-      float bx=(float)cr2.left,by=(float)cr2.top,bw=20.f,bh=20.f;
+      float bx=(float)cr2.left,by=(float)cr2.top,bw=(float)(cr2.right-cr2.left),bh=(float)(cr2.bottom-cr2.top);
       bool hc=s&&s->hoverClose;
-      Gdiplus::SolidBrush xbr(hc?Gdiplus::Color(255,220,50,50):Gdiplus::Color(255,180,80,80));
-      Gdiplus::Pen xpen(Gdiplus::Color(255,255,255,255),hc?2.5f:2.f);
-      gfx.FillEllipse(&xbr,bx,by,bw,bh);
-      gfx.DrawLine(&xpen,bx+5.f,by+5.f,bx+bw-5.f,by+bh-5.f);
-      gfx.DrawLine(&xpen,bx+bw-5.f,by+5.f,bx+5.f,by+bh-5.f); }
+      if(hc){ Gdiplus::GraphicsPath hp; WC_RoundPath(hp,bx,by,bw,bh,4.f);
+              Gdiplus::SolidBrush hb(Gdiplus::Color(255,0xC4,0x2B,0x1C)); gfx.FillPath(&hb,&hp); }
+      Gdiplus::Pen xpen(hc?Gdiplus::Color(255,255,255,255):Gdiplus::Color(255,0x5A,0x5A,0x5A),1.3f);
+      const float mx=bx+bw/2.f,my=by+bh/2.f,k=5.f;
+      gfx.DrawLine(&xpen,mx-k,my-k,mx+k,my+k);
+      gfx.DrawLine(&xpen,mx+k,my-k,mx-k,my+k); }
     BitBlt(hdc,ps.rcPaint.left,ps.rcPaint.top,ps.rcPaint.right-ps.rcPaint.left,ps.rcPaint.bottom-ps.rcPaint.top,memDC,ps.rcPaint.left,ps.rcPaint.top,SRCCOPY);
     SelectObject(memDC,old); DeleteObject(bm); DeleteDC(memDC);
     EndPaint(hWnd,&ps);
 }
+// ── 한국어 조사·어미 떼기 ──────────────────────────────────────
+// "에너지입니다", "에너지는", "에너지를" → "에너지" 로 합쳐 셈
+static bool WC_AllHangul(const std::wstring& s)
+{
+    for(wchar_t c:s) if(c<0xAC00||c>0xD7A3) return false;
+    return !s.empty();
+}
+static bool WC_EndsWith(const std::wstring& s,const wchar_t* suf,size_t n)
+{
+    return s.size()>n && s.compare(s.size()-n,n,suf)==0;
+}
+// 두 글자 이상 조사·어미: 떼어도 오해가 거의 없어 바로 뗌 (긴 것부터)
+static const wchar_t* const g_wcSafeSuffix[] = {
+    L"이었습니다",L"되었습니다",L"하였습니다",
+    L"었습니다",L"았습니다",L"였습니다",L"겠습니다",L"했습니다",L"됐습니다",
+    L"입니다",L"합니다",L"됩니다",L"습니다",L"하세요",L"하십시오",L"이라는",L"이라고",
+    L"에서는",L"에서도",L"에서의",L"으로는",L"으로도",L"으로써",L"으로서",L"에게서",
+    L"하였다",L"되었다",L"했으며",L"하였으며",L"하므로",L"하지만",L"이지만",
+    L"하는",L"하고",L"하여",L"해서",L"하며",L"하면",L"했다",L"한다",L"하게",L"했던",L"하기",
+    L"되는",L"되어",L"되고",L"되며",L"되면",L"된다",L"됐다",
+    L"이다",L"이며",L"이고",L"이라",L"이란",L"이나",L"이든",L"이면",
+    L"에서",L"으로",L"에게",L"에는",L"에도",L"에의",L"까지",L"부터",L"보다",L"처럼",
+    L"마다",L"만큼",L"라는",L"라고",L"과의",L"와의",L"로서",L"로써",L"로는",L"로도",
+    L"들은",L"들이",L"들을",L"들의",L"들과",L"들도",L"들에",
+};
+// 한 글자 조사. 세 글자 이상 단어 끝의 은·는·을·를·의·과·와·에 는 거의 항상 조사라 바로 뗌.
+// 나머지(이·가·도 …)는 단어 끝 글자일 수도 있으므로(예: 고양이) 떼고 남은 말이
+// 문서 다른 곳에도 나오거나, 다른 조사와 함께 두 번 이상 나올 때만 뗌
+static const wchar_t g_wcStrongOne[] = L"은는을를의과와에";
+static const wchar_t g_wcOneSuffix[] = L"은는이가을를의에와과도만로란나할한함된들";
+// 동사·형용사 활용형: 떼고 나면 한 글자만 남는 경우(있습니다, 줄었습니다, 받으면 등) 불용어로 봄
+static const wchar_t* const g_wcVerbEnd[] = {
+    L"습니다",L"었습니다",L"았습니다",L"였습니다",L"겠습니다",L"으면",L"으며",L"어서",L"아서",
+    L"었다",L"았다",L"는다",L"으니",L"었던",L"았던",L"어요",L"아요",L"으세요",
+};
+
 static std::map<std::wstring,int> WC_CountWords(const std::wstring& text,bool filterStop)
 {
-    std::map<std::wstring,int> freq;
+    // 1) 그대로 자르기
+    std::map<std::wstring,int> rawFreq;
     std::wstring tok;
+    auto flush=[&](){ if(tok.size()>=2) rawFreq[tok]++; tok.clear(); };
     for(wchar_t ch:text){
         bool isH=(ch>=0xAC00&&ch<=0xD7A3)||(ch>=0x3131&&ch<=0x3163);
         bool isL=(ch>=L'a'&&ch<=L'z')||(ch>=L'A'&&ch<=L'Z');
         bool isJ=(ch>=0x3040&&ch<=0x30FF)||(ch>=0x4E00&&ch<=0x9FFF);
-        if(isH||isL||isJ){ tok+=isL?(wchar_t)towlower(ch):ch; }
-        else{
-            if(tok.size()>=2){
-                if(!filterStop||g_wcStopwords.find(tok)==g_wcStopwords.end()) freq[tok]++;
-            }
-            tok.clear();
-        }
+        if(isH||isL||isJ) tok+=isL?(wchar_t)towlower(ch):ch;
+        else flush();
     }
-    if(tok.size()>=2){ if(!filterStop||g_wcStopwords.find(tok)==g_wcStopwords.end()) freq[tok]++; }
+    flush();
+
+    // 2) 확실한 조사·어미를 뗀 줄기 (한 글자 조사 판단의 근거로도 씀)
+    auto stripSafe=[](const std::wstring& w)->std::wstring{
+        if(!WC_AllHangul(w)) return w;
+        for(const wchar_t* s:g_wcSafeSuffix){
+            size_t n=wcslen(s);
+            if(WC_EndsWith(w,s,n) && w.size()-n>=2) return w.substr(0,w.size()-n);
+        }
+        return w;
+    };
+    std::set<std::wstring> known;   // 문서에 실제로 나온 말(조사 뗀 것 포함)
+    std::map<std::wstring,int> variants;   // 줄기 → 한 글자 조사가 붙은 서로 다른 형태 수
+    for(const auto& kv:rawFreq){
+        known.insert(kv.first); known.insert(stripSafe(kv.first));
+        const std::wstring& w=kv.first;
+        if(WC_AllHangul(w)&&w.size()>=3&&wcschr(g_wcOneSuffix,w.back())) variants[w.substr(0,w.size()-1)]++;
+    }
+
+    auto normalize=[&](const std::wstring& w)->std::wstring{
+        if(!WC_AllHangul(w)) return w;
+        std::wstring r=stripSafe(w);
+        if(r!=w) return r;
+        if(w.size()>=3 && wcschr(g_wcOneSuffix,w.back())){
+            std::wstring stem=w.substr(0,w.size()-1);
+            if(wcschr(g_wcStrongOne,w.back())||known.count(stem)||variants[stem]>=2) return stem;
+            // "들" 뒤 조사: 패널들은 → 패널
+            if(stem.size()>=3 && stem.back()==L'들' && known.count(stem.substr(0,stem.size()-1)))
+                return stem.substr(0,stem.size()-1);
+        }
+        return w;
+    };
+    auto isVerbForm=[](const std::wstring& w){
+        if(!WC_AllHangul(w)) return false;
+        for(const wchar_t* s:g_wcVerbEnd){
+            size_t n=wcslen(s);
+            if(w.size()>=n && w.compare(w.size()-n,n,s)==0 && w.size()-n<=1) return true;
+        }
+        return false;
+    };
+
+    // 3) 합쳐서 세기
+    std::map<std::wstring,int> freq;
+    for(const auto& kv:rawFreq){
+        if(filterStop && isVerbForm(kv.first)) continue;
+        std::wstring w=normalize(kv.first);
+        if(w.size()<2) continue;
+        if(filterStop && g_wcStopwords.count(w)) continue;
+        freq[w]+=kv.second;
+    }
     return freq;
 }
 
-static void WC_PlaceWords(Gdiplus::Graphics& gfx,std::vector<WCWordItem>& items)
+// 글자 모양 그대로 충돌을 검사하는 배치 (사각형이 아니라 실제 글자 픽셀 기준)
+// → 단어 사이 빈틈에 작은 단어가 들어가 촘촘하고 둥근 구름 모양이 됨
+static const Gdiplus::StringFormat* WC_Fmt()
 {
-    std::vector<Gdiplus::RectF> placed;
-    placed.reserve(items.size());
-    const float cx=WC_CLOUD_W*0.5f, cy=WC_CLOUD_H*0.5f;
-    Gdiplus::FontFamily ff(L"Malgun Gothic");
+    static Gdiplus::StringFormat* f=nullptr;
+    if(!f){ f=Gdiplus::StringFormat::GenericTypographic()->Clone();
+            f->SetFormatFlags(f->GetFormatFlags()|Gdiplus::StringFormatFlagsNoClip|Gdiplus::StringFormatFlagsMeasureTrailingSpaces); }
+    return f;
+}
+static Gdiplus::FontStyle WC_Style(int px){ return px>=18?Gdiplus::FontStyleBold:Gdiplus::FontStyleRegular; }
 
-    for(auto& item:items){
-        Gdiplus::Font font(&ff,(Gdiplus::REAL)item.fontSize,Gdiplus::FontStyleBold,Gdiplus::UnitPixel);
-        Gdiplus::RectF bbox;
-        gfx.MeasureString(item.text.c_str(),-1,&font,Gdiplus::PointF(0.f,0.f),&bbox);
-        float tw=bbox.Width+1.f, th=bbox.Height-2.f;
-
-        // 세로 배치 시 가로/세로 교환
-        float pw = item.vertical ? th : tw;
-        float ph = item.vertical ? tw : th;
-
-        bool found=false;
-        // 촘촘한 아르키메데스 나선: 각도 step 크게, radius 증가 작게
-        float angle=0.f, radius=0.f;
-        const float angleStep=0.35f, radiusStep=0.55f;
-
-        while(radius < (float)(WC_CLOUD_W + WC_CLOUD_H)){
-            float x = cx + 1.9f*radius*(float)cos(angle) - pw*0.5f;
-            float y = cy + radius*(float)sin(angle) - ph*0.5f;
-            if(x>=2.f && y>=2.f && x+pw<=WC_CLOUD_W-2.f && y+ph<=WC_CLOUD_H-2.f){
-                Gdiplus::RectF cand(x,y,pw,ph);
-                bool overlap=false;
-                for(const auto& p:placed)
-                    if(cand.IntersectsWith(p)){overlap=true;break;}
-                if(!overlap){
-                    item.rect=cand;
-                    placed.push_back(cand);
-                    found=true; break;
-                }
-            }
-            angle+=angleStep;
-            radius+=radiusStep*(angleStep/(float)(2*3.14159f));
-        }
-        if(!found) item.rect=Gdiplus::RectF(-9999.f,-9999.f,0.f,0.f);
+// (x,y) = 회전 전 기준의 상자 왼쪽 위. 세로 단어는 아래→위로 읽히게 -90도
+static void WC_DrawWord(Gdiplus::Graphics& g,const WCWordItem& it,Gdiplus::Font& font,Gdiplus::Brush& br,float x,float y)
+{
+    if(it.vertical){
+        Gdiplus::GraphicsState st=g.Save();
+        g.TranslateTransform(x,y+it.bw);
+        g.RotateTransform(-90.f);
+        g.DrawString(it.text.c_str(),-1,&font,Gdiplus::PointF(0.f,0.f),WC_Fmt(),&br);
+        g.Restore(st);
+    } else {
+        g.DrawString(it.text.c_str(),-1,&font,Gdiplus::PointF(x,y),WC_Fmt(),&br);
     }
 }
 
-static void WC_RenderWords(Gdiplus::Graphics& gfx, std::vector<WCWordItem>& items)
+static bool WC_HasCJK(const std::wstring& s)
+{
+    for(wchar_t c:s) if(c>=0x1100) return true;
+    return false;
+}
+
+// 단어 하나를 격자 칸 목록(글자가 덮는 칸 + 1칸 여백)으로 변환
+static void WC_WordMask(WCWordItem& it,Gdiplus::FontFamily& ff,int& mw,int& mh,int& padX,std::vector<int>& cells)
+{
+    Gdiplus::Font font(&ff,(Gdiplus::REAL)it.fontSize,WC_Style(it.fontSize),Gdiplus::UnitPixel);
+    Gdiplus::Bitmap tmp(1,1,PixelFormat32bppARGB);
+    Gdiplus::Graphics mg(&tmp);
+    Gdiplus::RectF bb; mg.MeasureString(it.text.c_str(),-1,&font,Gdiplus::PointF(0,0),WC_Fmt(),&bb);
+    it.bw=std::ceil(bb.Width)+2.f; it.bh=std::ceil(bb.Height)+2.f;
+    const float pw=it.vertical?it.bh:it.bw, ph=it.vertical?it.bw:it.bh;
+    const int W=std::max(1,(int)pw), H=std::max(1,(int)ph);
+    Gdiplus::Bitmap bmp(W,H,PixelFormat32bppARGB);
+    { Gdiplus::Graphics g(&bmp); g.Clear(Gdiplus::Color(0,0,0,0));
+      g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
+      Gdiplus::SolidBrush b(Gdiplus::Color(255,0,0,0));
+      WC_DrawWord(g,it,font,b,0.f,0.f); }
+    // 가로 간격은 글자 크기에 비례 (큰 단어끼리 붙어 한 단어처럼 읽히지 않게)
+    const int gx2=std::max(2,std::min(6,it.fontSize/10));
+    padX=gx2;
+    mw=(W+WC_CELL-1)/WC_CELL+gx2*2; mh=(H+WC_CELL-1)/WC_CELL+2;
+    std::vector<unsigned char> raw((size_t)mw*mh,0);
+    Gdiplus::BitmapData bd; Gdiplus::Rect lr(0,0,W,H);
+    if(bmp.LockBits(&lr,Gdiplus::ImageLockModeRead,PixelFormat32bppARGB,&bd)==Gdiplus::Ok){
+        for(int y=0;y<H;++y){
+            const BYTE* row=(const BYTE*)bd.Scan0+(size_t)y*bd.Stride;
+            for(int x=0;x<W;++x) if(row[x*4+3]>48) raw[(size_t)(y/WC_CELL+1)*mw+(x/WC_CELL+gx2)]=1;
+        }
+        bmp.UnlockBits(&bd);
+    }
+    // 팽창 → 단어 사이 최소 간격 (옆 단어와 붙어 한 단어처럼 읽히지 않게 가로는 넓게)
+    cells.clear();
+    for(int y=0;y<mh;++y) for(int x=0;x<mw;++x){
+        bool on=false;
+        for(int dy=-1;dy<=1&&!on;++dy) for(int dx=-gx2;dx<=gx2&&!on;++dx){
+            int xx=x+dx,yy=y+dy;
+            if(xx>=0&&yy>=0&&xx<mw&&yy<mh&&raw[(size_t)yy*mw+xx]) on=true;
+        }
+        if(on) cells.push_back(y*mw+x);
+    }
+}
+
+// 모두 배치했으면 true
+static bool WC_PlaceWords(std::vector<WCWordItem>& items)
+{
+    const int GW=WC_CLOUD_W/WC_CELL, GH=WC_CLOUD_H/WC_CELL;
+    std::vector<unsigned char> grid((size_t)GW*GH,0);
+    Gdiplus::FontFamily ff(L"Malgun Gothic");
+    const float aspect=(float)GW/(float)GH;
+    const float maxR=(float)std::max(GW,GH);
+    int failed=0;
+    std::vector<int> cells;
+    for(size_t i=0;i<items.size();++i){
+        WCWordItem& it=items[i];
+        int mw,mh,padX; WC_WordMask(it,ff,mw,mh,padX,cells);
+        bool found=false;
+        // 첫 단어는 정중앙, 나머지는 단어마다 시작 각도를 달리해 한쪽으로 쏠리지 않게
+        float ang=(float)(rand()%628)/100.f, r=0.f;
+        while(r<maxR){
+            const int gx=(int)std::lround(GW*0.5f+r*aspect*0.5f*std::cos(ang)-mw*0.5f);
+            const int gy=(int)std::lround(GH*0.5f+r*0.5f*std::sin(ang)-mh*0.5f);
+            if(gx>=0&&gy>=0&&gx+mw<=GW&&gy+mh<=GH){
+                bool hit=false;
+                for(int c:cells){
+                    const int cx=c%mw, cy=c/mw;
+                    if(grid[(size_t)(gy+cy)*GW+(gx+cx)]){ hit=true; break; }
+                }
+                if(!hit){
+                    for(int c:cells) grid[(size_t)(gy+c/mw)*GW+(gx+c%mw)]=1;
+                    // 마스크에 테두리 여백이 있으므로 그림 위치는 그만큼 안쪽
+                    const float px=(float)((gx+padX)*WC_CELL), py=(float)((gy+1)*WC_CELL);
+                    it.rect=Gdiplus::RectF(px,py,it.vertical?it.bh:it.bw,it.vertical?it.bw:it.bh);
+                    found=true; break;
+                }
+            }
+            // 반지름이 커질수록 각도 간격을 줄여 바깥쪽도 촘촘히 탐색
+            const float da=std::min(0.5f,1.2f/std::max(1.f,r));
+            ang+=da; r+=0.35f*da;
+        }
+        if(!found){ it.rect=Gdiplus::RectF(-9999.f,-9999.f,0.f,0.f); ++failed;
+                    if(i<5) return false; }   // 큰 단어가 안 들어가면 즉시 축소 재시도
+    }
+    return failed*20<= (int)items.size();   // 5% 넘게 빠지면 축소 재시도
+}
+
+static void WC_RenderWords(Gdiplus::Graphics& gfx,const std::vector<WCWordItem>& items)
 {
     Gdiplus::FontFamily ff(L"Malgun Gothic");
-    for(const auto& item:items){
-        if(item.rect.X<-100.f) continue;
-        Gdiplus::Font font(&ff,(Gdiplus::REAL)item.fontSize,item.fontSize>=22?Gdiplus::FontStyleBold:Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
-        BYTE r2=(BYTE)((item.color>>16)&0xFF),g2=(BYTE)((item.color>>8)&0xFF),b2=(BYTE)(item.color&0xFF);
-        // 작은 단어일수록 살짝 옅게 해서 크기 위계를 강조
-        BYTE alpha=(BYTE)std::min(255,150+item.fontSize*2);
-        Gdiplus::SolidBrush brush(Gdiplus::Color(alpha,r2,g2,b2));
-        Gdiplus::SolidBrush shadow(Gdiplus::Color(item.fontSize>=30?36:0,0,0,0));
-
-        if(item.vertical){
-            // 90도 회전: 중심 기준으로 회전 변환
-            float cx2=item.rect.X+item.rect.Width*0.5f;
-            float cy2=item.rect.Y+item.rect.Height*0.5f;
-            Gdiplus::Matrix mat;
-            mat.RotateAt(-90.f, Gdiplus::PointF(cx2,cy2));
-            gfx.SetTransform(&mat);
-            // 세로 배치: rect는 (pw=th, ph=tw), 실제 텍스트 폭=tw, 높=th
-            float ox=cx2-item.rect.Height*0.5f;
-            float oy=cy2-item.rect.Width*0.5f;
-            if(item.fontSize>=30) gfx.DrawString(item.text.c_str(),-1,&font,Gdiplus::PointF(ox+3.f,oy+2.f),&shadow);
-            gfx.DrawString(item.text.c_str(),-1,&font,Gdiplus::PointF(ox+2.f,oy+1.f),&brush);
-            gfx.ResetTransform();
-        } else {
-            if(item.fontSize>=30) gfx.DrawString(item.text.c_str(),-1,&font,
-                Gdiplus::PointF(item.rect.X+3.f,item.rect.Y+2.f),&shadow);
-            gfx.DrawString(item.text.c_str(),-1,&font,
-                Gdiplus::PointF(item.rect.X+2.f,item.rect.Y+1.f),&brush);
-        }
+    for(const auto& it:items){
+        if(it.rect.X<-100.f) continue;
+        Gdiplus::Font font(&ff,(Gdiplus::REAL)it.fontSize,WC_Style(it.fontSize),Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush br(Gdiplus::Color(255,(BYTE)((it.color>>16)&0xFF),(BYTE)((it.color>>8)&0xFF),(BYTE)(it.color&0xFF)));
+        WC_DrawWord(gfx,it,font,br,it.rect.X,it.rect.Y);
     }
 }
 
@@ -320,28 +451,38 @@ static void WC_Build(WCState* s)
     if((int)sorted.size()>maxWords) sorted.resize((size_t)maxWords);
     int maxFreq=sorted.front().first,minFreq=sorted.back().first;
     s->words.clear();
-    // srand로 세로/가로 결정을 매번 동일하게 (재현성)
-    srand(42);
     for(int i=0;i<(int)sorted.size();++i){
-        WCWordItem w; w.text=sorted[i].second; w.freq=sorted[i].first;
-        // 비선형(제곱근) 스케일로 크기 차이를 더 극적으로
-        float t=(maxFreq==minFreq)?0.5f:(float)(w.freq-minFreq)/(float)(maxFreq-minFreq);
-        t = sqrtf(t);  // 비선형 스케일
-        w.fontSize=(int)(11.f+t*65.f);
-        w.color=pal.colors[(size_t)i%pal.colors.size()];
-        // 상위 5개는 수평 고정, 이후는 30% 확률로 세로
-        w.vertical = (i>=5) && ((rand()%10)<3);
+        WCWordItem w; w.text=sorted[i].second; w.freq=sorted[i].first; w.fontSize=0; w.vertical=false;
         s->words.push_back(w);
     }
+    // 글자 크기: 빈도 제곱근 비례. 다 안 들어가면 조금씩 줄여 다시 배치
+    float maxPx=104.f;
+    const float minPx=12.f;
+    for(int attempt=0;attempt<8;++attempt){
+        srand(42);   // 같은 문서·설정이면 같은 결과
+        for(int i=0;i<(int)s->words.size();++i){
+            WCWordItem& w=s->words[i];
+            float t=(maxFreq==minFreq)?0.5f:(float)(w.freq-minFreq)/(float)(maxFreq-minFreq);
+            t=sqrtf(t);
+            w.fontSize=(int)(minPx+t*(maxPx-minPx));
+            // 순위가 높을수록 진한 색, 낮을수록 배경 쪽으로 살짝 옅게 (투명도 대신 섞어서 겹침 없음)
+            DWORD c=pal.colors[(size_t)i%pal.colors.size()];
+            float fade=(1.f-t)*0.30f;
+            auto mix=[&](int sh){ int v=(int)((c>>sh)&0xFF); return (DWORD)(v+(int)((255-v)*fade)); };
+            w.color=(mix(16)<<16)|(mix(8)<<8)|mix(0);
+            // 세로 단어는 한글·한자에선 읽기 어려워 영문 단어에만, 상위 3개는 가로 고정
+            w.vertical=(i>=3)&&!WC_HasCJK(w.text)&&((rand()%10)<3);
+        }
+        if(WC_PlaceWords(s->words)) break;
+        maxPx*=0.87f;
+    }
     delete s->pBmp;
-    s->pBmp=new Gdiplus::Bitmap(WC_CLOUD_W,WC_CLOUD_H,PixelFormat32bppARGB);
+    s->pBmp=new Gdiplus::Bitmap(WC_CLOUD_W*WC_SS,WC_CLOUD_H*WC_SS,PixelFormat32bppARGB);
     { Gdiplus::Graphics gfx(s->pBmp);
       gfx.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
       gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-      { Gdiplus::LinearGradientBrush bg(Gdiplus::PointF(0.f,0.f),Gdiplus::PointF(0.f,(float)WC_CLOUD_H),
-            Gdiplus::Color(255,252,253,255),Gdiplus::Color(255,238,243,251));
-        gfx.FillRectangle(&bg,0,0,WC_CLOUD_W,WC_CLOUD_H); }
-      WC_PlaceWords(gfx,s->words);
+      gfx.Clear(Gdiplus::Color(255,255,255,255));
+      gfx.ScaleTransform((float)WC_SS,(float)WC_SS);
       WC_RenderWords(gfx,s->words);
     }
     wchar_t statBuf[256];
@@ -382,7 +523,7 @@ static LRESULT CALLBACK WC_CanvasProc(HWND hWnd,UINT msg,WPARAM wParam,LPARAM lP
         HBITMAP hMemOld=(HBITMAP)SelectObject(hdc2,hMemBm);
         { HBRUSH w=CreateSolidBrush(RGB(255,255,255)); FillRect(hdc2,&rc,w); DeleteObject(w); }
         HPEN   hPen =CreatePen(PS_SOLID,1,RGB(218,218,218));
-        HBRUSH hBrsh=CreateSolidBrush(RGB(248,249,250));
+        HBRUSH hBrsh=CreateSolidBrush(g_wc&&g_wc->pBmp?RGB(255,255,255):RGB(248,249,250));
         HPEN   hOP=(HPEN)  SelectObject(hdc2,hPen);
         HBRUSH hOB=(HBRUSH)SelectObject(hdc2,hBrsh);
         RoundRect(hdc2,rc.left,rc.top,rc.right,rc.bottom,8,8);
@@ -393,6 +534,7 @@ static LRESULT CALLBACK WC_CanvasProc(HWND hWnd,UINT msg,WPARAM wParam,LPARAM lP
             gfx2.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
             int cw=rc.right-1,ch=rc.bottom-1;
             float sx=(float)cw/WC_CLOUD_W,sy=(float)ch/WC_CLOUD_H,sc=sx<sy?sx:sy;
+            gfx2.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
             int dw=(int)(WC_CLOUD_W*sc),dh=(int)(WC_CLOUD_H*sc);
             gfx2.DrawImage(g_wc->pBmp,(cw-dw)/2+1,(ch-dh)/2+1,dw,dh);
         } else {
@@ -511,12 +653,12 @@ static LRESULT CALLBACK WC_SliderProc(HWND hWnd,UINT msg,WPARAM wp,LPARAM lp)
             float t=(c->mx>c->mn)?(float)(c->v-c->mn)/(float)(c->mx-c->mn):0.f;
             Gdiplus::SolidBrush tr(Gdiplus::Color(255,224,226,230));
             Gdiplus::GraphicsPath tp; WC_RoundPath(tp,X0,cy-2.f,tw,4.f,2.f); g.FillPath(&tr,&tp);
-            if(t>0.f){ Gdiplus::SolidBrush fb(Gdiplus::Color(255,0,120,215));
+            if(t>0.f){ Gdiplus::SolidBrush fb(Gdiplus::Color(255,0x00,0x5F,0xB8));
                 Gdiplus::GraphicsPath fp; WC_RoundPath(fp,X0,cy-2.f,std::max(4.f,tw*t),4.f,2.f); g.FillPath(&fb,&fp); }
             float tx=X0+tw*t,rad=(c->drag||c->hot)?8.f:7.f;
             Gdiplus::SolidBrush sh(Gdiplus::Color(40,0,0,0)); g.FillEllipse(&sh,tx-rad,cy-rad+1.f,rad*2,rad*2);
             Gdiplus::SolidBrush th(Gdiplus::Color(255,255,255,255)); g.FillEllipse(&th,tx-rad,cy-rad,rad*2,rad*2);
-            Gdiplus::Pen tpn(Gdiplus::Color(255,0,120,215),2.f); g.DrawEllipse(&tpn,tx-rad+1.f,cy-rad+1.f,rad*2-2.f,rad*2-2.f);
+            Gdiplus::Pen tpn(Gdiplus::Color(255,0x00,0x5F,0xB8),2.f); g.DrawEllipse(&tpn,tx-rad+1.f,cy-rad+1.f,rad*2-2.f,rad*2-2.f);
             wchar_t s[16]; swprintf_s(s,16,L"%d",c->v);
             Gdiplus::FontFamily ff(L"Segoe UI"); Gdiplus::Font f(&ff,9.f,Gdiplus::FontStyleRegular,Gdiplus::UnitPoint);
             Gdiplus::SolidBrush tb(Gdiplus::Color(255,70,70,70)); Gdiplus::StringFormat sf;
