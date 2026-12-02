@@ -378,38 +378,27 @@ static void DrawPmButton(Gdiplus::Graphics& g, const PmButton& btn)
             }
         }
         return;
-    } else if (btn.style == 1) {                 // Primary (저장) — 하늘색
-        Color top = btn.pressed ? Clr::BTN_PRI_PRS
-                  : btn.hovered ? Clr::BTN_PRI_HOV : Clr::BTN_PRI_TOP;
-        Color bot = btn.pressed ? Clr::BTN_PRI_PRS
-                  : btn.hovered ? Clr::BTN_PRI_HOV : Clr::BTN_PRI_BOT;
-        LinearGradientBrush gb(PointF(x,y), PointF(x+w, y), top, bot);
-        g.FillPath(&gb, path);
-        if (btn.pressed) { Pen rp(Clr::BTN_PRESSED_RING, 2.f); g.DrawPath(&rp, path); }
-    } else if (btn.style == 2) {                 // Danger (삭제) — 빨강
-        Color top = btn.pressed ? Clr::BTN_DEL_PRS
-                  : btn.hovered ? Clr::BTN_DEL_HOV : Clr::BTN_DEL_TOP;
-        Color bot = btn.pressed ? Clr::BTN_DEL_PRS
-                  : btn.hovered ? Clr::BTN_DEL_HOV : Clr::BTN_DEL_BOT;
-        LinearGradientBrush gb(PointF(x,y), PointF(x+w, y), top, bot);
-        g.FillPath(&gb, path);
-        if (btn.pressed) { Pen rp(Clr::BTN_PRESSED_RING, 2.f); g.DrawPath(&rp, path); }
-    } else if (btn.style == 3) {                 // Add (파일 추가) — 보라
-        Color top = btn.pressed ? Clr::BTN_ADD_PRS
-                  : btn.hovered ? Clr::BTN_ADD_HOV : Clr::BTN_ADD_TOP;
-        Color bot = btn.pressed ? Clr::BTN_ADD_PRS
-                  : btn.hovered ? Clr::BTN_ADD_HOV : Clr::BTN_ADD_BOT;
-        LinearGradientBrush gb(PointF(x,y), PointF(x+w, y), top, bot);
-        g.FillPath(&gb, path);
-        if (btn.pressed) { Pen rp(Clr::BTN_PRESSED_RING, 2.f); g.DrawPath(&rp, path); }
-    } else {                                     // Secondary (취소) — 주황
-        Color top = btn.pressed ? Clr::BTN_SEC_PRS
-                  : btn.hovered ? Clr::BTN_SEC_HOV : Clr::BTN_SEC_TOP;
-        Color bot = btn.pressed ? Clr::BTN_SEC_PRS
-                  : btn.hovered ? Clr::BTN_SEC_HOV : Clr::BTN_SEC_BOT;
-        LinearGradientBrush gb(PointF(x,y), PointF(x+w, y), top, bot);
-        g.FillPath(&gb, path);
-        if (btn.pressed) { Pen rp(Clr::BTN_PRESSED_RING, 2.f); g.DrawPath(&rp, path); }
+    }
+    // 색 계열은 그대로, 정보창 "확인" 버튼처럼 위→아래 그라데이션(아래가 조금 진함)
+    // + 위쪽 옅은 흰 하이라이트 선
+    Color base = (btn.style == 1) ? Color(255,  43, 184, 228)    // 하늘색 (저장)
+               : (btn.style == 2) ? Color(255, 255,  95,  95)    // 빨강 (삭제)
+               : (btn.style == 3) ? Color(255, 167, 112, 239)    // 보라 (파일 추가)
+               :                    Color(255, 255, 140,   0);   // 주황 (취소)
+    auto shade = [](const Color& c, float k) {   // k<1 어둡게, k>1 흰색 쪽으로 밝게
+        auto ch = [&](BYTE v) -> BYTE {
+            float f = k <= 1.f ? v * k : v + (255 - v) * (k - 1.f);
+            return (BYTE)std::clamp((int)(f + 0.5f), 0, 255);
+        };
+        return Color(255, ch(c.GetR()), ch(c.GetG()), ch(c.GetB()));
+    };
+    Color top = btn.pressed ? shade(base, 0.86f) : btn.hovered ? shade(base, 1.10f) : base;
+    Color bot = btn.pressed ? shade(base, 0.76f) : btn.hovered ? shade(base, 0.80f) : shade(base, 0.84f);
+    LinearGradientBrush gb(PointF(x, y), PointF(x, y + h), top, bot);
+    g.FillPath(&gb, path);
+    if (!btn.pressed) {
+        Pen hl(Color(55, 255, 255, 255), 1.f);
+        g.DrawLine(&hl, x + 5.f, y + 2.f, x + w - 5.f, y + 2.f);
     }
     delete path;
 

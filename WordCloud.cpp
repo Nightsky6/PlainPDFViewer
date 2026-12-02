@@ -123,11 +123,26 @@ static void WC_DrawButton(Gdiplus::Graphics& gfx,RECT r,const wchar_t* text,bool
         p.AddArc(ax,ay,ar*2,ar*2,180.f,90.f); p.AddArc(ax+aw-ar*2,ay,ar*2,ar*2,270.f,90.f);
         p.AddArc(ax+aw-ar*2,ay+ah-ar*2,ar*2,ar*2,0.f,90.f); p.AddArc(ax,ay+ah-ar*2,ar*2,ar*2,90.f,90.f);
         p.CloseFigure(); };
+    if(primary){
+        // 정보창·알림창의 "확인" 버튼과 같은 파랑 그라데이션 + 위쪽 옅은 하이라이트 선
+        const float px=x+0.5f,py=y+0.5f,pw=w-1.f,ph=h-1.f;
+        Gdiplus::GraphicsPath gp; rr(gp,px,py,pw,ph,rad);
+        Gdiplus::Color top=hover?Gdiplus::Color(255,14,148,244):Gdiplus::Color(255,0,137,230);
+        Gdiplus::Color bot=hover?Gdiplus::Color(255,0,100,185) :Gdiplus::Color(255,0,108,196);
+        Gdiplus::LinearGradientBrush grad(Gdiplus::PointF(px,py),Gdiplus::PointF(px,py+ph),top,bot);
+        gfx.FillPath(&grad,&gp);
+        Gdiplus::Pen hl(Gdiplus::Color(55,255,255,255),1.f);
+        gfx.DrawLine(&hl,px+5.f,py+1.5f,px+pw-5.f,py+1.5f);
+        Gdiplus::FontFamily ff(L"Segoe UI");
+        Gdiplus::Font font(&ff,9.f,Gdiplus::FontStyleBold,Gdiplus::UnitPoint);
+        Gdiplus::SolidBrush tb(Gdiplus::Color(255,255,255,255));
+        Gdiplus::StringFormat sf; sf.SetAlignment(Gdiplus::StringAlignmentCenter); sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        gfx.DrawString(text,-1,&font,Gdiplus::RectF(px,py,pw,ph),&sf,&tb);
+        return;
+    }
     Gdiplus::Color edge,edgeBot,fill;
-    if(primary){ fill=hover?Gdiplus::Color(255,0x19,0x6E,0xBF):Gdiplus::Color(255,0x00,0x5F,0xB8);
-                 edge=Gdiplus::Color(255,0x1A,0x6F,0xC0); edgeBot=Gdiplus::Color(255,0x00,0x3E,0x92); }
-    else       { fill=hover?Gdiplus::Color(255,0xF6,0xF6,0xF6):Gdiplus::Color(255,0xFF,0xFF,0xFF);
-                 edge=Gdiplus::Color(255,0xE5,0xE5,0xE5); edgeBot=Gdiplus::Color(255,0xCC,0xCC,0xCC); }
+    fill=hover?Gdiplus::Color(255,0xF6,0xF6,0xF6):Gdiplus::Color(255,0xFF,0xFF,0xFF);
+    edge=Gdiplus::Color(255,0xE5,0xE5,0xE5); edgeBot=Gdiplus::Color(255,0xCC,0xCC,0xCC);
     Gdiplus::GraphicsPath o; rr(o,x,y,w,h,rad);
     Gdiplus::SolidBrush b1(edgeBot); gfx.FillPath(&b1,&o);
     Gdiplus::GraphicsPath u; rr(u,x,y,w,h-1.f,rad);
@@ -715,7 +730,14 @@ static LRESULT CALLBACK WC_DlgProc(HWND hWnd,UINT msg,WPARAM wParam,LPARAM lPara
         WC_UpdateRangeEnabled(s);
         break; }
     case WM_NCCALCSIZE:
-        if(wParam) return WVR_REDRAW;
+        if(wParam){
+            // 크기가 바뀔 때만 전체를 다시 그림. 위치만 바뀔 때(등장 애니메이션·창 끌기)까지
+            // 다시 그리게 하면 매 프레임 창 전체가 무효화되어 움직임이 끊겨 보임
+            const NCCALCSIZE_PARAMS* p=(const NCCALCSIZE_PARAMS*)lParam;
+            const RECT& nr=p->rgrc[0]; const RECT& orr=p->rgrc[1];
+            const bool sized=(nr.right-nr.left)!=(orr.right-orr.left)||(nr.bottom-nr.top)!=(orr.bottom-orr.top);
+            return sized?WVR_REDRAW:0;
+        }
         break;
     case WM_GETMINMAXINFO: {
         MINMAXINFO* mm=(MINMAXINFO*)lParam;
@@ -824,13 +846,17 @@ void ShowWordCloudDialog(HWND hParent,FPDF_DOCUMENT doc,int pageCount)
     int cx2=pr.left+(pr.right-pr.left)/2, cy2=pr.top+(pr.bottom-pr.top)/2;
     g_wcW=WC_DLG_W; g_wcH=WC_DLG_H;
     HWND hWnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_LAYERED,L"PlainWCDlg",LS(STR_WC_TITLE),
-        WS_POPUP|WS_THICKFRAME|WS_CLIPCHILDREN,
+        WS_POPUP|WS_CLIPCHILDREN,   // 크기 조절 테두리는 등장 애니메이션이 끝난 뒤에 붙임
         cx2-WC_DLG_W/2,cy2-WC_DLG_H/2,WC_DLG_W,WC_DLG_H,
         hParent,nullptr,GetModuleHandleW(nullptr),nullptr);
     if(!hWnd){ Gdiplus::GdiplusShutdown(s->gdipToken); delete s; g_wc=nullptr; return; }
     DWORD cornerPref=2; DwmSetWindowAttribute(hWnd,33,&cornerPref,sizeof(cornerPref));
     MARGINS margins={1,1,1,1}; DwmExtendFrameIntoClientArea(hWnd,&margins);
     PopupAnim::Show(hWnd);   // 아래에서 살짝 떠오르며 나타남
+    // 크기 조절 테두리(WS_THICKFRAME)가 있는 채로 창을 움직이면 DWM이 내용을 테두리만큼
+    // 어긋나게 그렸다가 끝에서 제자리로 튐 → 애니메이션 뒤에 붙임 (WM_NCCALCSIZE로 겉모습은 그대로)
+    SetWindowLongPtrW(hWnd,GWL_STYLE,GetWindowLongPtrW(hWnd,GWL_STYLE)|WS_THICKFRAME);
+    SetWindowPos(hWnd,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
     UpdateWindow(hWnd);
     bool done=false; s->pDone=&done;
     MSG msgLoop{};
