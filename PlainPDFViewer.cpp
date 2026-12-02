@@ -36,6 +36,8 @@
 #include <fpdf_annot.h>
 #include <fpdf_save.h>
 #include <fpdf_edit.h>
+#include <shlwapi.h>
+#pragma comment(lib, "shlwapi.lib")
 #include <fpdf_ppo.h>
 #include <fpdf_flatten.h>
 #include <fpdf_formfill.h>
@@ -295,6 +297,9 @@ struct SignatureItem {
     double pdfW = 120.0;
     double pdfH = 40.0;
     bool   isImage = false; // 이미지 불러오기로 생성된 서명
+    // 이미지 삽입으로 넣은 JPG 원본. 있으면 저장할 때 JPG 그대로 넣음 (픽셀로 풀어 넣으면 용량이 몇 배)
+    std::vector<BYTE> jpegData;
+    bool   inserted = false; // 이미지 삽입으로 넣은 것 (서명이 아님)
     // 획 데이터: 각 획은 PDF 좌표 포인트 목록 (하단원점)
     std::vector<std::vector<SigStrokePt>> strokes;
     // 화면 렌더링용 비트맵 캐시 (재생성 가능)
@@ -6073,6 +6078,154 @@ static void LoadNoteAnnotations(AnnotLoadResult* out, FPDF_DOCUMENT doc)
     }
 }
 
+// ── 이미지 삽입 ──────────────────────────────────────────────
+// 서명과 같은 오버레이(옮기기·크기 조절·삭제·저장)를 쓰되,
+// 흰 배경을 투명하게 바꾸지 않고, JPG는 원본 그대로 저장
+static void InsertImageFromFile(HWND hWnd)
+{
+    if (!g_pdfDoc) { CleanPopup::Show(hWnd, LS(STR_IMG_TITLE), LS(STR_NEED_PDF_OPEN)); return; }
+    wchar_t path[MAX_PATH] = {};
+    OPENFILENAMEW ofn{}; ofn.lStructSize = sizeof(ofn); ofn.hwndOwner = hWnd;
+    ofn.lpstrFilter = L"Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0All (*.*)\0*.*\0";
+    ofn.lpstrFile = path; ofn.nMaxFile = MAX_PATH;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (!GetOpenFileNameW(&ofn)) return;
+
+    // 파일을 통째로 읽음 (JPG 원본 보관 + 파일 잠금 없이 디코딩)
+    std::vector<BYTE> bytes;
+    {
+        HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            LARGE_INTEGER sz{};
+            if (GetFileSizeEx(h, &sz) && sz.QuadPart > 0 && sz.QuadPart < 512LL * 1024 * 1024)
+            {
+                bytes.resize((size_t)sz.QuadPart);
+                DWORD rd = 0;
+                if (!ReadFile(h, bytes.data(), (DWORD)bytes.size(), &rd, nullptr) || rd != bytes.size()) bytes.clear();
+            }
+            CloseHandle(h);
+        }
+    }
+    Gdiplus::Bitmap* src = nullptr;
+    if (!bytes.empty())
+    {
+        IStream* stm = SHCreateMemStream(bytes.data(), (UINT)bytes.size());
+        if (stm) { src = Gdiplus::Bitmap::FromStream(stm); stm->Release(); }
+    }
+    if (!src || src->GetLastStatus() != Gdiplus::Ok || src->GetWidth() == 0 || src->GetHeight() == 0)
+    {
+        delete src;
+        CleanPopup::Show(hWnd, LS(STR_IMG_TITLE), LS(STR_IMG_LOAD_FAIL));
+        return;
+    }
+    const bool isJpeg = bytes.size() > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
+
+    // 휴대폰 사진: EXIF 회전 정보대로 세움 (돌려야 하면 JPG 원본은 쓰지 않고 픽셀로 넣음)
+    bool rotated = false;
+    {
+        UINT psz = src->GetPropertyItemSize(PropertyTagOrientation);
+        if (psz > 0)
+        {
+            std::vector<BYTE> pb(psz);
+            auto* pi = reinterpret_cast<Gdiplus::PropertyItem*>(pb.data());
+            if (src->GetPropertyItem(PropertyTagOrientation, psz, pi) == Gdiplus::Ok && pi->value)
+            {
+                const USHORT o = *static_cast<USHORT*>(pi->value);
+                Gdiplus::RotateFlipType rf = Gdiplus::RotateNoneFlipNone;
+                switch (o) {
+                case 2: rf = Gdiplus::RotateNoneFlipX; break;
+                case 3: rf = Gdiplus::Rotate180FlipNone; break;
+                case 4: rf = Gdiplus::Rotate180FlipX; break;
+                case 5: rf = Gdiplus::Rotate90FlipX; break;
+                case 6: rf = Gdiplus::Rotate90FlipNone; break;
+                case 7: rf = Gdiplus::Rotate270FlipX; break;
+                case 8: rf = Gdiplus::Rotate270FlipNone; break;
+                }
+                if (rf != Gdiplus::RotateNoneFlipNone) { src->RotateFlip(rf); rotated = true; }
+            }
+        }
+    }
+
+    // 화면 표시·PNG 저장용 비트맵. 너무 크면 긴 변 4000px로 줄임 (메모리·용량)
+    int iw = (int)src->GetWidth(), ih = (int)src->GetHeight();
+    const int MAXS = 4000;
+    bool shrunk = false;
+    if (std::max(iw, ih) > MAXS)
+    {
+        const double k = (double)MAXS / std::max(iw, ih);
+        iw = std::max(1, (int)(iw * k)); ih = std::max(1, (int)(ih * k));
+        shrunk = true;
+    }
+    auto* bmp = new Gdiplus::Bitmap(iw, ih, PixelFormat32bppARGB);
+    {
+        Gdiplus::Graphics g(bmp);
+        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        g.Clear(Gdiplus::Color(0, 0, 0, 0));
+        g.DrawImage(src, 0, 0, iw, ih);
+    }
+    delete src;
+
+    // 놓을 곳: 화면 가운데에 보이는 페이지, 보이는 부분 너비의 절반 크기
+    RECT cr; GetClientRect(hWnd, &cr);
+    const RECT vp = GetViewportRect(cr);
+    double hx, hy;
+    int pg = HitTestPageAtPoint((vp.left + vp.right) / 2, (vp.top + vp.bottom) / 2, vp, &hx, &hy);
+    if (pg < 0) pg = std::clamp(g_currentPage, 0, g_pageCount - 1);
+    const RECT pr = PageScreenRect(pg, vp);
+    RECT vis = {};
+    if (!IntersectRect(&vis, &pr, &vp)) vis = pr;
+    const double pgSW = (double)(pr.right - pr.left), pgSH = (double)(pr.bottom - pr.top);
+    // 보이는 영역의 40% 상자 안에 맞춤
+    double sc = std::min((vis.right - vis.left) * 0.4 / iw, (vis.bottom - vis.top) * 0.4 / ih);
+    if (iw * sc > pgSW * 0.8) sc = pgSW * 0.8 / iw;
+    if (ih * sc > pgSH * 0.8) sc = pgSH * 0.8 / ih;
+    // 작은 이미지(아이콘 등)는 원래 크기(100% 배율 기준)보다 키우지 않음
+    sc = std::min(sc, (double)g_zoom * 72.0 / 96.0);
+    sc = std::max(sc, 8.0 / std::min(iw, ih));
+    const double sw = iw * sc, sh = ih * sc;
+    const double left = std::clamp((vis.left + vis.right) / 2.0 - sw / 2.0, (double)pr.left, std::max((double)pr.left, pr.right - sw));
+    const double top  = std::clamp((vis.top + vis.bottom) / 2.0 - sh / 2.0, (double)pr.top, std::max((double)pr.top, pr.bottom - sh));
+
+    int pgL, pgT;
+    GetPageScreenPos(pg, vp, &pgL, &pgT);
+    const double pageW = g_pageLayouts[pg].pdfW, pageH = g_pageLayouts[pg].pdfH;
+    const int rot = GetEffectiveRotation(pg);
+    auto toPdf = [&](double X, double Y, double& ox, double& oy) {
+        const double sx = (X - pgL) / (double)g_zoom, sy = (Y - pgT) / (double)g_zoom;
+        switch (rot) {
+        default:
+        case 0: ox = sx;         oy = pageH - sy; break;
+        case 1: ox = sy;         oy = sx;         break;
+        case 2: ox = pageW - sx; oy = sy;         break;
+        case 3: ox = pageH - sy; oy = pageW - sx; break;
+        }
+    };
+    double xs[4], ys[4];
+    toPdf(left,      top,      xs[0], ys[0]);
+    toPdf(left + sw, top,      xs[1], ys[1]);
+    toPdf(left,      top + sh, xs[2], ys[2]);
+    toPdf(left + sw, top + sh, xs[3], ys[3]);
+    const double minX = *std::min_element(xs, xs + 4), maxX = *std::max_element(xs, xs + 4);
+    const double minY = *std::min_element(ys, ys + 4), maxY = *std::max_element(ys, ys + 4);
+
+    SignatureItem item;
+    item.pageIndex = pg;
+    item.pdfX = minX; item.pdfY = maxY;
+    item.pdfW = maxX - minX; item.pdfH = maxY - minY;
+    item.bitmap = bmp;
+    item.srcW = iw; item.srcH = ih;
+    item.isImage = true;
+    item.inserted = true;
+    if (isJpeg && !rotated) item.jpegData = std::move(bytes);   // 줄여서 보여 줘도 저장은 원본 화질
+    (void)shrunk;
+    g_signatures.push_back(std::move(item));
+    g_selectedSig = (int)g_signatures.size() - 1;
+    g_dirty = true;
+    InvalidateRect(hWnd, nullptr, FALSE);
+}
+
 // 서명을 PDF Ink 어노테이션으로 저장 (재열 시 복원 가능)
 void EmbedSignatureObjects()
 {
@@ -6117,7 +6270,25 @@ void EmbedSignatureObjects()
                     if (imgObj)
                     {
                         FPDF_PAGE pages[1] = { page };
-                        if (FPDFImageObj_SetBitmap(pages, 1, imgObj, fBitmap))
+                        bool imgSet = false;
+                        if (!sig.jpegData.empty())
+                        {
+                            // JPG는 원본 그대로 (재압축·용량 증가 없음)
+                            struct JpegSrc { const std::vector<BYTE>* d; };
+                            JpegSrc src{ &sig.jpegData };
+                            FPDF_FILEACCESS fa{};
+                            fa.m_FileLen = (unsigned long)sig.jpegData.size();
+                            fa.m_Param = &src;
+                            fa.m_GetBlock = [](void* param, unsigned long pos, unsigned char* buf, unsigned long size) -> int {
+                                const auto* v = static_cast<JpegSrc*>(param)->d;
+                                if ((size_t)pos + size > v->size()) return 0;
+                                memcpy(buf, v->data() + pos, size);
+                                return 1;
+                            };
+                            imgSet = FPDFImageObj_LoadJpegFileInline(pages, 1, imgObj, &fa) != 0;
+                        }
+                        if (!imgSet) imgSet = FPDFImageObj_SetBitmap(pages, 1, imgObj, fBitmap) != 0;
+                        if (imgSet)
                         {
                             const double l = sig.pdfX, b = sig.pdfY - sig.pdfH;
                             const double r2 = sig.pdfX + sig.pdfW, t = sig.pdfY;
@@ -7544,7 +7715,12 @@ static void SaveDocument(HWND hWnd, bool saveAs)
     for (int r : g_pageRot) if (r) { anyPageRotSave = true; break; }
     if (!g_signatures.empty() || !g_redacts.empty() || g_rotation != 0 || anyPageRotSave) {
         std::wstring msg = LS(STR_SAVE_PERMANENT);
-        if (!g_signatures.empty()) msg += LS(STR_SAVE_SIGNATURE);
+        {
+            bool anySig = false, anyImg = false;
+            for (const auto& sg : g_signatures) (sg.inserted ? anyImg : anySig) = true;
+            if (anySig) msg += LS(STR_SAVE_SIGNATURE);
+            if (anyImg) msg += LS(STR_SAVE_IMAGE);
+        }
         if (!g_redacts.empty())    msg += LS(STR_SAVE_REDACT);
         if (anyPageRotSave)        msg += LS(STR_SAVE_PAGEROT);
         if (g_rotation != 0) {
@@ -10983,6 +11159,7 @@ static void UpdateMenuLanguage(HWND hWnd)
     SetItem(hEdit, IDM_DELETE_ALL_ANNOTS,  LS(STR_MENU_DELANNO));
     SetItem(hEdit, IDM_KEYWORD_HIGHLIGHT,  LS(STR_MENU_KEYWORD));
     SetItem(hEdit, IDM_SIGN,               LS(STR_MENU_SIGN));
+    SetItem(hEdit, IDM_INSERT_IMAGE,       LS(STR_MENU_INSERT_IMAGE));
     SetItem(hEdit, IDM_REDACT,             LS(STR_MENU_REDACT));
     SetItem(hEdit, IDM_SHAPE_RECT,         LS(STR_MENU_SHAPE_RECT));
     SetItem(hEdit, IDM_SHAPE_CIRCLE,       LS(STR_MENU_SHAPE_CIRCLE));
@@ -11372,6 +11549,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             break;
         case IDM_WORD_CLOUD:
             ShowWordCloudDialog(hWnd, g_pdfDoc, g_pageCount);
+            break;
+        case IDM_INSERT_IMAGE:
+            InsertImageFromFile(hWnd);
             break;
         case IDM_SIGN:
         {

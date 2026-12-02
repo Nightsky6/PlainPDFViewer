@@ -139,6 +139,7 @@
 #define IDM_EXPORT_IMAGE        33100
 #define IDM_OCR                 33101
 #define IDM_TEXT_EDIT_MODE      33102
+#define IDM_INSERT_IMAGE        33103
 #define IDM_TOGGLE_TOOLBAR      32860
 #define IDM_LANG_0              32844
 #define IDM_LANG_1              32845
