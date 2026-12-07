@@ -458,7 +458,15 @@ static LRESULT CALLBACK TextViewerProc(HWND hWnd, UINT msg, WPARAM wParam, LPARA
         return 0;
     case WM_CLOSE:
         if (!d || !d->textLoaded) return 0;
-        if (d) d->closed = true;
+        d->closed = true;
+        // 창을 없애기 전에 메인 창을 먼저 살리고 앞으로 가져온다.
+        // 메인 창이 비활성(모달) 상태인 채로 이 창이 사라지면 Windows가 다른 프로그램 창을
+        // 활성화했다가, 루프가 끝난 뒤 메인 창을 다시 앞으로 가져오면서 화면이 반짝임
+        if (d->hParent && IsWindow(d->hParent))
+        {
+            EnableWindow(d->hParent, TRUE);
+            SetForegroundWindow(d->hParent);
+        }
         DestroyWindow(hWnd);
         return 0;
     case WM_NCLBUTTONDOWN:
@@ -618,7 +626,8 @@ void ShowTextViewer(HWND hParent, int pageNum)
     UpdateWindow(hViewer);
 
     MSG msg;
-    while (d && !d->closed) {
+    // d는 창이 없어질 때(WM_DESTROY) 해제되므로 창이 살아 있는지로 판단
+    while (IsWindow(hViewer)) {
         BOOL ret = GetMessageW(&msg, nullptr, 0, 0);
         if (ret == 0) { PostQuitMessage((int)msg.wParam); break; }
         if (ret == -1) break;
@@ -627,5 +636,5 @@ void ShowTextViewer(HWND hParent, int pageNum)
     }
 
     EnableWindow(hParent, TRUE);
-    SetForegroundWindow(hParent);
+    if (GetForegroundWindow() != hParent) SetForegroundWindow(hParent);
 }
