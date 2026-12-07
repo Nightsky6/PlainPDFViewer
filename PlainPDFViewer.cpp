@@ -9837,11 +9837,13 @@ static void RenderPageImpl(HWND hWnd, HDC hdc, const RECT& clientRect)
             Gdiplus::Graphics gfx(hdc);
             gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 
+            // 화살표·닫기 버튼은 마우스를 올렸을 때만 보임 (발표 화면을 가리지 않게).
+            // 보이지 않아도 그 자리를 누르면 동작함
             // 이전 페이지 화살표 (왼쪽) — 첫 페이지면 숨김
-            if (g_currentPage > 0)
+            if (g_currentPage > 0 && g_ssArrowHoverLeft)
             {
                 RECT lr = GetSSArrowRect(clientRect, true);
-                BYTE alpha = g_ssArrowHoverLeft ? 160 : 80;
+                BYTE alpha = 160;
 
                 Gdiplus::SolidBrush bg(Gdiplus::Color(alpha, 0, 0, 0));
                 Gdiplus::GraphicsPath rp;
@@ -9867,10 +9869,10 @@ static void RenderPageImpl(HWND hWnd, HDC hdc, const RECT& clientRect)
             }
 
             // 다음 페이지 화살표 (오른쪽) — 마지막 페이지면 숨김
-            if (g_currentPage < g_pageCount - 1)
+            if (g_currentPage < g_pageCount - 1 && g_ssArrowHoverRight)
             {
                 RECT rr = GetSSArrowRect(clientRect, false);
-                BYTE alpha = g_ssArrowHoverRight ? 160 : 80;
+                BYTE alpha = 160;
 
                 Gdiplus::SolidBrush bg(Gdiplus::Color(alpha, 0, 0, 0));
                 Gdiplus::GraphicsPath rp;
@@ -9896,6 +9898,7 @@ static void RenderPageImpl(HWND hWnd, HDC hdc, const RECT& clientRect)
             }
 
             // ── 오른쪽 위 닫기(X) 버튼 ──
+            if (g_ssCloseHover)
             {
                 RECT xr = GetSSCloseRect(clientRect);
                 BYTE alpha = g_ssCloseHover ? 200 : 90;
