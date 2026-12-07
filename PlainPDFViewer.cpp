@@ -7683,6 +7683,69 @@ static void EmbedShapeAnnotations()
     }
 }
 
+// 지금 화면에 보이는 페이지를 바로(동기) 원래 해상도로 그려 페이지 캐시에 넣는다.
+// 저장 후 다시 열 때 캐시를 비우면 백그라운드 렌더가 끝날 때까지 흐린 미리보기가 잠깐 보이는데,
+// 이걸 먼저 해 두면 첫 화면부터 선명하게 나옴. 렌더 워커와 똑같이 탭 버퍼를 열어 그림
+static void RenderVisiblePagesNow(HWND hWnd)
+{
+    if (!g_pdfDoc || g_pageCount <= 0 || (int)g_pageLayouts.size() < g_pageCount) return;
+    if (g_activeTab < 0 || g_activeTab >= (int)g_tabs.size()) return;
+    std::shared_ptr<std::vector<char>> buf = g_tabs[g_activeTab].pdfBuffer;
+    if (!buf || buf->empty()) return;
+    if ((int)g_pageCache.size() != g_pageCount) return;
+
+    RECT cr; GetClientRect(hWnd, &cr);
+    const RECT vp = GetViewportRect(cr);
+    const int vpTop = g_scrollY, vpBottom = g_scrollY + (vp.bottom - vp.top);
+    std::vector<int> pages;
+    for (int i = 0; i < g_pageCount; ++i)
+    {
+        const int top = g_pageLayouts[i].yOffset, bot = top + g_pageLayouts[i].renderH;
+        if (bot > vpTop && top < vpBottom) pages.push_back(i);
+        if ((int)pages.size() >= 6) break;   // 아주 작게 축소해 많이 보일 때는 나머지를 워커에 맡김
+    }
+    if (pages.empty()) return;
+
+    std::lock_guard<std::mutex> pdfLk(g_pdfiumMtx);
+    FPDF_DOCUMENT doc = FPDF_LoadMemDocument(buf->data(), (int)buf->size(),
+        g_docPassword.empty() ? nullptr : g_docPassword.c_str());
+    if (!doc) return;
+    for (int i : pages)
+    {
+        const int w = g_pageLayouts[i].renderW, h = g_pageLayouts[i].renderH;
+        if (w <= 0 || h <= 0 || (long long)w * h > 40000000LL) continue;
+        FPDF_PAGE page = FPDF_LoadPage(doc, i);
+        if (!page) continue;
+        FPDF_BITMAP fb = FPDFBitmap_Create(w, h, 0);
+        if (fb)
+        {
+            FPDFBitmap_FillRect(fb, 0, 0, w, h, 0xFFFFFFFF);
+            FPDF_RenderPageBitmap(fb, page, 0, 0, w, h, GetEffectiveRotation(i), FPDF_ANNOT | FPDF_LCD_TEXT);
+            BITMAPINFO bmi = {};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = w; bmi.bmiHeader.biHeight = -h;
+            bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32; bmi.bmiHeader.biCompression = BI_RGB;
+            void* bits = nullptr;
+            HBITMAP hDib = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (hDib && bits)
+            {
+                const BYTE* src = (const BYTE*)FPDFBitmap_GetBuffer(fb);
+                const int stride = FPDFBitmap_GetStride(fb);
+                for (int y = 0; y < h; ++y)
+                    memcpy((BYTE*)bits + (ptrdiff_t)y * w * 4, src + (ptrdiff_t)y * stride, (size_t)w * 4);
+                if (g_pageCache[i].hBmp) DeleteObject(g_pageCache[i].hBmp);
+                g_pageCache[i].hBmp = hDib;
+                g_pageCache[i].width = w; g_pageCache[i].height = h;
+                g_pageCache[i].zoom = g_zoom; g_pageCache[i].dark = false;
+            }
+            else if (hDib) DeleteObject(hDib);
+            FPDFBitmap_Destroy(fb);
+        }
+        FPDF_ClosePage(page);
+    }
+    FPDF_CloseDocument(doc);
+}
+
 static void SaveDocument(HWND hWnd, bool saveAs)
 {
     if (!g_pdfDoc) return;
@@ -8227,6 +8290,7 @@ static void SaveDocument(HWND hWnd, bool saveAs)
 
     ClearThumbCache();
     InitThumbCache(g_pageCount);
+    RenderVisiblePagesNow(hWnd);   // 흐린 미리보기 없이 바로 선명하게
     InvalidateRect(hWnd, nullptr, TRUE);
 
     ShowToast(hWnd, LS(STR_SAVED_TOAST));
