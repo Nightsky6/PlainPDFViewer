@@ -2933,7 +2933,7 @@ static void DrawTabBar(HDC hdc, const RECT& clientRect)
             pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
             float cx = (float)(closeBtnRc.left + closeBtnRc.right)  * 0.5f;
             float cy = (float)(closeBtnRc.top  + closeBtnRc.bottom) * 0.5f;
-            const float hs = 4.0f;
+            const float hs = 3.5f;   // X 크기 (가로·세로 7px)
             gx.DrawLine(&pen, cx - hs, cy - hs, cx + hs, cy + hs);
             gx.DrawLine(&pen, cx + hs, cy - hs, cx - hs, cy + hs);
         }
