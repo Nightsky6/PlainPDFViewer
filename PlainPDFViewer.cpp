@@ -1224,6 +1224,11 @@ static void ClearGlobalsWithoutClose()
 {
     // (timer removed)
 
+    // "저장하지 않은 변경" 표시도 탭마다 따로: 비우기 전에 부르는 쪽에서 SaveTabState로 저장해 두고,
+    // 다른 탭으로 갈 때 RestoreTabState가 그 탭의 값으로 되돌린다.
+    // (예전에는 여기서 지우지 않아, 주석을 단 문서 다음에 연 새 탭도 '변경됨'으로 보여 닫을 때 물었음)
+    g_dirty = false;
+
     g_pdfDoc = nullptr;
     g_pdfPage = nullptr;
     g_textPage = nullptr;
