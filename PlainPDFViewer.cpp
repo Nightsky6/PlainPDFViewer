@@ -126,6 +126,10 @@ bool         g_ssCloseHover       = false;
 
 // 로딩 스피너 애니메이션
 #define LOADING_ANIM_TIMER_ID 1004
+// Ctrl+휠 확대/축소가 멈춘 뒤 선명하게 다시 그리기까지 기다리는 타이머
+#define ZOOM_SETTLE_TIMER_ID  1005
+#define ZOOM_SETTLE_MS        140
+static bool g_zoomSettling = false;   // Ctrl+휠로 배율을 바꾸는 중 (이전 배율 그림을 늘려서 보여 줌)
 #define LOADING_ANIM_INTERVAL 60
 
 // 전체화면
@@ -7714,6 +7718,8 @@ static void RenderVisiblePagesNow(HWND hWnd)
     {
         const int w = g_pageLayouts[i].renderW, h = g_pageLayouts[i].renderH;
         if (w <= 0 || h <= 0 || (long long)w * h > 40000000LL) continue;
+        if (g_pageCache[i].hBmp && g_pageCache[i].width == w && g_pageCache[i].height == h
+            && g_pageCache[i].zoom == g_zoom) continue;   // 이미 이 배율로 그려 둠
         FPDF_PAGE page = FPDF_LoadPage(doc, i);
         if (!page) continue;
         FPDF_BITMAP fb = FPDFBitmap_Create(w, h, 0);
@@ -10121,13 +10127,31 @@ static void RenderPageImpl(HWND hWnd, HDC hdc, const RECT& clientRect)
         }
         else
         {
+            // 이전 배율로 그린 그림이 남아 있으면 그걸 늘리거나 줄여서 씀 (Ctrl+휠 확대/축소 중)
+            const bool haveStale = i < (int)g_pageCache.size() && g_pageCache[i].hBmp
+                && g_pageCache[i].width > 0 && g_pageCache[i].height > 0;
+
             // 캐시 미스: 프리뷰조차 없으면 즉시 저해상도로 채워 백지 노출을 방지
-            if (!(i < (int)g_previewCache.size() && g_previewCache[i].hBmp))
+            if (!haveStale && !(i < (int)g_previewCache.size() && g_previewCache[i].hBmp))
                 EnsureQuickPreview(i, renderW, renderH);
 
             // 캐시 미스: 프리뷰가 있으면 늘려서 깔고, 없으면 흰색 placeholder
             bool drewPreview = false;
-            if (i < (int)g_previewCache.size() && g_previewCache[i].hBmp)
+            if (haveStale)
+            {
+                HBITMAP oldBmp = (HBITMAP)SelectObject(loopDC, g_pageCache[i].hBmp);
+                // 늘릴 때는 부드럽게(HALFTONE: 계단 없이). 큰 그림을 줄일 때 HALFTONE은 무거우므로
+                // 휠을 돌리는 중에는 빠른 방식(COLORONCOLOR) — 멈추면 곧 선명하게 다시 그림
+                const bool shrinking = g_pageCache[i].width > renderW;
+                SetStretchBltMode(hdc, (shrinking && g_zoomSettling) ? COLORONCOLOR : HALFTONE);
+                SetBrushOrgEx(hdc, 0, 0, nullptr);
+                StretchBlt(hdc, pageLeft, pageTop, renderW, renderH,
+                    loopDC, 0, 0, g_pageCache[i].width, g_pageCache[i].height,
+                    g_darkMode ? NOTSRCCOPY : SRCCOPY);
+                SelectObject(loopDC, oldBmp);
+                drewPreview = true;
+            }
+            else if (i < (int)g_previewCache.size() && g_previewCache[i].hBmp)
             {
                 HBITMAP oldBmp = (HBITMAP)SelectObject(loopDC, g_previewCache[i].hBmp);
                 SetStretchBltMode(hdc, HALFTONE);
@@ -10145,7 +10169,8 @@ static void RenderPageImpl(HWND hWnd, HDC hdc, const RECT& clientRect)
                 FillRect(hdc, &pageRect, placeholderBr);
                 DeleteObject(placeholderBr);
             }
-            if (!g_thumbTracking || i == g_currentPage)
+            // 휠 확대/축소 중에는 중간 배율을 그리지 않음 (멈춘 뒤 한 번에)
+            if (!g_zoomSettling && (!g_thumbTracking || i == g_currentPage))
                 PostPrefetch(hWnd, i);
         }
 
@@ -11826,8 +11851,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         case IDM_ZOOM_IN:    ZoomTo(hWnd, std::min(g_zoom * ZOOM_STEP, ZOOM_MAX));      break;
         case IDM_ZOOM_OUT:   ZoomTo(hWnd, std::max(g_zoom / ZOOM_STEP, ZOOM_MIN));      break;
         case IDM_ZOOM_RESET: ZoomTo(hWnd, 1.0f);                                        break;
-        case IDM_FIT_WIDTH:  FitToWidth(hWnd);                                          break;
-        case IDM_FIT_PAGE:  FitToPage(hWnd);                                            break;
+        // 화면 맞춤은 한 번에 끝나는 동작이라, 흐린 미리보기를 거치지 않고 보이는 페이지를 바로 선명하게 그림
+        case IDM_FIT_WIDTH:  FitToWidth(hWnd); RenderVisiblePagesNow(hWnd);             break;
+        case IDM_FIT_PAGE:   FitToPage(hWnd);  RenderVisiblePagesNow(hWnd);             break;
         case IDM_FIND:
             if (g_findBarVisible) HideFindBar(hWnd);
             else                  ShowFindBar(hWnd);
@@ -15456,10 +15482,13 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             g_hasSelection = g_isSelecting = false;
             g_selPage = -1;
             RecalcPageLayouts();
-            ClearPageCache();
-            InitPageCache(g_pageCount);
-            ClearThumbCache();
-            InitThumbCache(g_pageCount);
+            // 휠을 돌리는 동안에는 이미 그린 페이지(이전 배율)를 늘리거나 줄여 보여 주고,
+            // 중간 배율마다 새로 그리지 않는다. 휠이 멈추면 타이머에서 보이는 페이지를 바로 선명하게 그림.
+            // (예전에는 한 칸마다 페이지 그림·저해상도 미리보기·썸네일을 모두 버리고 다시 만들어 느리고 흐렸음)
+            FlushRenderQueue();
+            g_pageBaseDirty = true;
+            g_zoomSettling = true;
+            SetTimer(hWnd, ZOOM_SETTLE_TIMER_ID, ZOOM_SETTLE_MS, nullptr);
 
             // annotation rect 캐시 무효화 (줌 변경 시 PDF→화면 변환 달라짐)
             for (auto& h : g_highlights)  h.cachedRects.clear();
@@ -15633,7 +15662,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             break;
         case 'F':
             if (g_pdfDoc)
+            {
                 FitToPage(hWnd);
+                RenderVisiblePagesNow(hWnd);
+            }
             break;
         case 'C':
             if (GetKeyState(VK_CONTROL) & 0x8000)
@@ -15885,6 +15917,20 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         break;
 
     case WM_TIMER:
+        if (wParam == ZOOM_SETTLE_TIMER_ID)
+        {
+            KillTimer(hWnd, ZOOM_SETTLE_TIMER_ID);
+            g_zoomSettling = false;
+            if (g_pdfDoc)
+            {
+                RenderVisiblePagesNow(hWnd);   // 보이는 페이지는 바로 선명하게
+                SchedulePrefetch(hWnd);        // 나머지는 백그라운드에서
+                g_pageBaseDirty = true;
+                RECT ir; GetClientRect(hWnd, &ir); ir.top = TOOLBAR_HEIGHT;
+                InvalidateRect(hWnd, &ir, FALSE);
+            }
+            break;
+        }
         if (wParam == SB_ANIM_TIMER)
         {
             SidebarAnimStep(hWnd);
